@@ -136,13 +136,25 @@ def _addon_status(bpy) -> Dict[str, Any]:
     except Exception:
         inv = {"version": bpy.app.version_string, "addons": [], "operators": {}, "api": {}}
     ops = inv.get("operators", {})
-    addons_by_mod = {a.get("module"): a for a in inv.get("addons", [])}
+    addons_list = inv.get("addons", [])
+    hops_addon = any(
+        a.get("enabled") and (
+            "hardops" in str(a.get("module", "")).lower()
+            or "hops" in str(a.get("module", "")).lower()
+            or "hard ops" in str(a.get("name", "")).lower()
+        )
+        for a in addons_list
+    )
+    bc_addon = any(
+        a.get("enabled") and "boxcutter" in (str(a.get("module", "")) + " " + str(a.get("name", ""))).lower()
+        for a in addons_list
+    )
     return {
         "blender_version": inv.get("version", bpy.app.version_string),
-        "hops_available": bool(ops.get("hops")) or bool(addons_by_mod.get("HOps", {}).get("enabled")),
-        "boxcutter_available": bool(ops.get("bc") or ops.get("boxcutter")) or bool(addons_by_mod.get("BoxCutter", {}).get("enabled")),
+        "hops_available": bool(ops.get("hops") or ops.get("hardops") or hops_addon),
+        "boxcutter_available": bool(ops.get("bc") or ops.get("boxcutter") or bc_addon),
         "operators": ops,
-        "addons": inv.get("addons", []),
+        "addons": addons_list,
         "api": inv.get("api", {}),
     }
 
@@ -633,7 +645,7 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                 "weighted_normals": ["weighted_normal"],
             }
             if wf in op_map:
-                addon_used = _try_addon_op(bpy, "hops", op_map[wf])
+                addon_used = _try_addon_op(bpy, "hops", op_map[wf]) or _try_addon_op(bpy, "hardops", op_map[wf])
         # Guarantee reproducible geometry / modifier result if add-on absent or modal
         if addon_used is None:
             if wf in {"sharpen", "bevel_finish"}:
@@ -716,10 +728,14 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
             bev.segments = 3
             bev.limit_method = "ANGLE"
             bev.harden_normals = True
+        bc_operator_used = None
         if p["apply_cut"]:
             _select_only(bpy, [target], active=target)
-            with _view3d_override(bpy):
-                bpy.ops.object.modifier_apply(modifier=mod.name)
+            if p["prefer_addon"]:
+                bc_operator_used = _try_addon_op(bpy, "bc", ["smart_apply"], {"use_loose": False})
+            if bc_operator_used is None and mod.name in target.modifiers:
+                with _view3d_override(bpy):
+                    bpy.ops.object.modifier_apply(modifier=mod.name)
         info = _addon_status(bpy)
         return {
             "action": action,
@@ -728,6 +744,7 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
             "cutter": cutter.name,
             "slice_object": extra,
             "boxcutter_addon_detected": info["boxcutter_available"],
+            "bc_operator_used": bc_operator_used,
             "note": "Executed precision non-destructive cutter pipeline (interactive Boxcutter viewport draw stays mouse-driven).",
         }
 

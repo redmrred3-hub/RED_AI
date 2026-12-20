@@ -229,12 +229,16 @@ class LiveBridgeAndStudioTests(unittest.TestCase):
             ops=fake_ops,
         )
         fake_bpy.data.objects = type("ObjDict", (dict,), {"get": lambda self, k, d=None: cube if k == "Chassis" else None})({"Chassis": cube})
-        fake_addon_utils = Obj(modules=lambda: [Obj(__name__="HOps", bl_info={"name": "Hard Ops", "blender": (4, 0, 0)})])
+        fake_addon_utils = Obj(modules=lambda: [
+            Obj(__name__="bl_ext.user_default.hardops", bl_info={"name": "Hard Ops 26'", "blender": (4, 2, 0)}),
+            Obj(__name__="bl_ext.user_default.BoxCutter", bl_info={"name": "BoxCutter 26'", "blender": (4, 2, 0)}),
+        ])
         with patch.dict("sys.modules", {"bmesh": Obj(), "mathutils": Obj(Vector=FakeVector), "addon_utils": fake_addon_utils}):
-            fake_bpy.context.preferences = Obj(addons={"HOps": object()})
+            fake_bpy.context.preferences = Obj(addons={"bl_ext.user_default.hardops": object(), "bl_ext.user_default.BoxCutter": object()})
             ping_res = _exec_operation_in_blender(fake_bpy, {"action": "ping", "params": {}})
             self.assertEqual(ping_res["blender_version"], "5.1.1")
             self.assertTrue(ping_res["hops_available"])
+            self.assertTrue(ping_res["boxcutter_available"])
             scene_res = _exec_operation_in_blender(fake_bpy, {"action": "inspect_live_scene", "params": {"audit": False}})
             self.assertEqual(scene_res["scene"]["mesh_totals"]["faces"], 1)
             hops_res = _exec_operation_in_blender(

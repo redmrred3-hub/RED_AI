@@ -24,13 +24,14 @@ def find_blender(explicit=None):
         local = Path(json.loads(settings.read_text(encoding="utf8")).get("blender", ""))
         if local.is_absolute() and local.is_file():
             return local
-    for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), r"D:\Program Files", os.environ.get("LOCALAPPDATA")):
+    for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), r"D:\Program Files", r"D:\\", os.environ.get("LOCALAPPDATA")):
         if root:
             for rel in (
                 Path("Blender Foundation") / "Blender 5.1" / "blender.exe",
                 Path("Blender Foundation") / "Blender 5.0" / "blender.exe",
                 Path("Programs") / "Blender Foundation" / "Blender 5.1" / "blender.exe",
                 Path("Steam") / "steamapps" / "common" / "Blender" / "blender.exe",
+                Path("blender.exe"),
             ):
                 path = Path(root) / rel
                 if path.is_file():

@@ -20,7 +20,7 @@ def inventory(bpy, modules):
                               if info.get("blender") else None),
         })
     operators = {}
-    for namespace in ("hops", "boxcutter", "bc"):
+    for namespace in ("hops", "hardops", "boxcutter", "bc"):
         if namespace in dir(bpy.ops):
             operators[namespace] = sorted(
                 name for name in dir(getattr(bpy.ops, namespace)) if not name.startswith("_")
