@@ -87,6 +87,16 @@ import are manual steps. Neither application is bundled.
 
 ## Optional GPU workflow
 
+**[Kaggle setup and Studio connector](notebooks/kaggle/START_HERE.md)** ·
+[Nine-cell notebook](notebooks/kaggle/RED_AI_Kaggle.ipynb) ·
+[Copyable cells](notebooks/kaggle/Copy_cells.md) ·
+[Local launcher](notebooks/kaggle/Studio_Kaggle.py)
+
+Start with the CPU checks. The optional launcher runs Studio on port 8767.
+Each confirmed image submission creates a private Kaggle notebook and requests
+a separate T4 run. The launcher downloads the GLB for local Blender processing.
+Keep your Kaggle credentials on your own computer.
+
 [Open the notebook](notebooks/RED_AI.ipynb) for an offline-first input check
 and an explicitly enabled shape job. The original `RED_AI` export is preserved.
 The notebook can use a mounted RED AI checkout or clone public main. It prints
