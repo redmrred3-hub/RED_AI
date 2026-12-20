@@ -98,3 +98,46 @@ class SceneTests(unittest.TestCase):
                 self.assertEqual(main(["scene", str(source), "--blender", __file__]), 0)
             self.assertEqual(json.loads(out.getvalue())["scene"]["name"], "Desk")
             self.assertEqual(source.read_bytes(), b"fixture")
+
+    def test_audit_cli(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "chair.blend"
+            source.touch()
+            with patch("redai.__main__.inspect_blender", return_value={}) as inspect:
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["scene", str(source), "--audit", "--blender", __file__]), 0)
+                self.assertTrue(inspect.call_args.kwargs["audit"])
+
+
+class AuditTests(unittest.TestCase):
+    def test_active_uv_and_linked_objects(self):
+        class Layers(list):
+            active = Obj(name="UVMap", uv=[Obj(vector=(x, 0)) for x in range(3)])
+
+        data = Obj(name="Panel", vertices=range(4), as_pointer=lambda: 10,
+                   edges=[Obj(vertices=pair) for pair in [(0, 1), (1, 2), (2, 0)]],
+                   loops=[Obj(edge_index=i) for i in range(3)],
+                   polygons=[Obj(area=1, loop_start=0, loop_indices=range(3), material_index=0)],
+                   uv_layers=Layers([Layers.active]))
+        objects = [make_object(name, data=data, material_slots=[]) for name in ("A", "B")]
+        with patch.object(scene_probe, "audit_mesh", wraps=scene_probe.audit_mesh) as audit:
+            report = scene_report(make_scene(*objects), audit=True)
+            audit.assert_called_once_with(data)
+        self.assertEqual(report["objects"][0]["mesh"]["audit"]["counts"],
+                         {"boundary_edges": 3, "isolated_vertices": 1, "collapsed_uv_faces": 1})
+        self.assertEqual(report["issue_counts"]["boundary_edges"], 2)
+        self.assertIn("collapsed_uv_faces", report["recommendations"])
+
+    def test_edge_counts_and_missing_uv(self):
+        data = Obj(vertices=range(5), edges=[Obj(vertices=e) for e in [(0, 1), (1, 2), (3, 4)]],
+                   loops=[Obj(edge_index=i) for i in (0, 0, 1, 1, 1, 1)],
+                   polygons=[Obj(area=0)], uv_layers=Obj(active=None))
+        self.assertEqual(scene_probe.audit_mesh(data)["counts"],
+                         {"wire_edges": 1, "overused_edges": 1, "zero_area_faces": 1})
+
+    def test_uv_orientation_repeated_corners_and_invalid_values(self):
+        coords = [Obj(vector=p) for p in [(0, 0), (0, 1), (0, 0), (1, 0)]]
+        face = Obj(loop_start=0, loop_indices=range(4))
+        self.assertIsNone(scene_probe.uv_issue(face, coords))
+        coords[-1].vector = (float("nan"), 0)
+        self.assertEqual(scene_probe.uv_issue(face, coords), "invalid_uv_faces")
