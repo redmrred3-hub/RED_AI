@@ -31,7 +31,7 @@
 <label id="reuseRow" hidden class="check"><input type="checkbox" id="reuse"> Use current preview</label>
 <label><span>Prompt</span><textarea id="prompt" maxlength="500" rows="3" placeholder="Describe an asset…">A red robot waving</textarea></label>
 <div id="examples"><button type="button">Robot</button><button type="button">Drone</button><button type="button">Chair</button><button type="button">Crate</button></div>
-<div id="liveExamples" hidden><button type="button">Cube + HOps Bevel</button><button type="button">Boxcutter Hole</button><button type="button">Inset + Extrude Top</button><button type="button">Mirror + Smooth</button></div>
+<div id="liveExamples" hidden><button type="button">Sci-Fi Crate</button><button type="button">Military Tank</button><button type="button">Boxcutter Vents</button><button type="button">Cyberpunk Light + Cam</button><button type="button">Turntable + Rig</button></div>
 <div id="engineRows">
 <label><span>Engine</span><select id="route"><option value="cpu">Blender · Procedural</option><option value="ai" disabled>Hunyuan3D 2.1 · Offline</option></select></label>
 <p id="hint"></p>
@@ -40,8 +40,14 @@
 </div>
 <div id="livePanel" hidden>
 <div class="liveBar"><span id="liveState" class="pill">Live Bridge: Offline</span><span id="liveAddons" class="pill">HOps / BC: Unknown</span></div>
-<div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync Viewport</button><button type="button" id="liveUndo">Undo</button></div>
-<label><span>Optional local Ollama model</span><input id="ollamaModel" type="text" placeholder="Leave blank for instant built-in planner"></label>
+<div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync 3D</button><button type="button" id="liveRender">Render PNG</button><button type="button" id="liveUndo">Undo</button></div>
+<label><span>Reference image (optional · colors, proportions &amp; viewport plane)</span><input id="liveRefImage" type="file" accept=".png,.jpg,.jpeg"></label>
+<label class="check"><input type="checkbox" id="liveRefPlane" checked> Show reference in Blender Front view</label>
+<details class="subDetails"><summary>External AI / Vision LLM (Optional)</summary>
+<label><span>Endpoint URL</span><input id="llmUrl" type="text" placeholder="http://127.0.0.1:11434 (Ollama) or https://.../v1"></label>
+<label><span>Model tag</span><input id="ollamaModel" type="text" placeholder="Leave blank for instant built-in AI"></label>
+<label><span>API key (session only, optional)</span><input id="llmKey" type="password" placeholder="Only if your cloud/OpenAI endpoint needs one"></label>
+</details>
 <label class="check"><input type="checkbox" id="confirmDestructive"> Allow delete / clear_scene</label>
 <div class="liveActions"><button type="button" id="livePlan">Preview Plan</button><button type="button" id="liveRun" class="accentBtn">Run in Blender</button></div>
 <pre id="livePlanOut" hidden></pre>

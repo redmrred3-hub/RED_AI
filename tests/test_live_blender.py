@@ -74,6 +74,30 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(ok["params"]["operator"], "soft_sharpen")
         self.assertEqual(ok["params"]["fallback_action"]["action"], "hardops_workflow")
 
+    def test_new_assembly_shading_lighting_camera_rig_and_anim_schemas(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref_png = root / "ref.png"
+            ref_png.write_bytes(b"png")
+            out_png = root / "render.png"
+            ops = validate_batch([
+                {"action": "reference_image", "params": {"filepath": str(ref_png), "view": "FRONT", "opacity": 0.5}},
+                {"action": "build_assembly", "params": {"preset": "military_vehicle", "name": "Tank", "proportions": [1.8, 1.0, 0.6]}},
+                {"action": "boxcutter_workflow", "params": {"operation": "box_cut", "side": "front", "count": 3, "target": "Tank_Hull"}},
+                {"action": "assign_procedural_material", "params": {"preset": "weathered_metal", "target": "Tank_Hull", "wear": 0.4}},
+                {"action": "setup_lighting", "params": {"style": "cyberpunk_red_blue"}},
+                {"action": "setup_camera", "params": {"view": "hero_3quarter", "lens_mm": 50.0}},
+                {"action": "create_armature", "params": {"preset": "turret_rig", "target": "Tank_Turret", "bind_weights": "AUTOMATIC"}},
+                {"action": "animate_turntable", "params": {"target": "Tank_Root", "frame_start": 1, "frame_end": 120, "fps": 24}},
+                {"action": "render_scene", "params": {"filepath": str(out_png), "engine": "AUTO", "resolution": 768}},
+            ], allowed_roots=[root])
+            self.assertEqual(len(ops), 9)
+            self.assertEqual(ops[2]["params"]["side"], "front")
+            self.assertEqual(ops[2]["params"]["count"], 3)
+            self.assertNotIn("center", ops[2]["params"])
+
 
 class PlannerTests(unittest.TestCase):
     def test_compound_hard_surface_and_boxcutter_plan(self):
@@ -130,6 +154,77 @@ class PlannerTests(unittest.TestCase):
             fb = plan_instructions("Create a cube, hard ops array 4", ollama_model="qwen2.5-coder:7b")
         self.assertEqual(fb["planner"], "deterministic_fallback")
         self.assertEqual(len(fb["operations"]), 2)
+
+    def test_assemblies_boxcutter_vents_lighting_camera_rig_turntable_and_openai_vlm(self):
+        import base64
+        from tempfile import TemporaryDirectory
+
+        plan = plan_deterministic(
+            "Build a military tank, cut 3 vents on front with boxcutter, "
+            "apply weathered metal material, setup cyberpunk red blue lighting, "
+            "add hero camera, add turret armature rig, animate turntable 120 frames"
+        )
+        self.assertEqual(
+            [o["action"] for o in plan["operations"]],
+            [
+                "build_assembly",
+                "boxcutter_workflow",
+                "assign_procedural_material",
+                "setup_lighting",
+                "setup_camera",
+                "create_armature",
+                "animate_turntable",
+            ],
+        )
+        self.assertEqual(plan["operations"][1]["params"]["side"], "front")
+        self.assertEqual(plan["operations"][1]["params"]["count"], 3)
+        self.assertEqual(plan["operations"][3]["params"]["style"], "cyberpunk_red_blue")
+
+        # Reference image analysis + OpenAI-compatible VLM endpoint with base64 image
+        import struct, zlib
+        def png_bytes(w=160, h=80, rgb=(220, 40, 45)):
+            def chunk(t, c):
+                return struct.pack(">I", len(c)) + t + c + struct.pack(">I", zlib.crc32(t + c))
+            row = b"\x00" + bytes(rgb) * w
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b"")
+
+        with TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "concept.png"
+            ref.write_bytes(png_bytes())
+            ref_plan = plan_instructions("", image_path=ref, allowed_roots=[Path(tmp)])
+            self.assertEqual(ref_plan["operations"][0]["action"], "reference_image")
+            self.assertEqual(ref_plan["operations"][1]["action"], "build_assembly")
+            self.assertGreater(ref_plan["reference_image"]["aspect_ratio"], 1.5)
+
+            seen_req = {}
+            class FakeOpenAIResp:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+                def read(self):
+                    payload = [{"action": "build_assembly", "params": {"preset": "sci_fi_crate"}}]
+                    return json.dumps({"choices": [{"message": {"content": json.dumps(payload)}}]}).encode("utf-8")
+
+            def fake_urlopen(req, timeout=45.0):
+                seen_req["url"] = req.full_url
+                seen_req["auth"] = req.headers.get("Authorization")
+                seen_req["body"] = json.loads(req.data.decode("utf-8"))
+                return FakeOpenAIResp()
+
+            with patch("redai.blender_planner.urllib.request.urlopen", side_effect=fake_urlopen):
+                vlm_res = plan_instructions(
+                    "build from this concept",
+                    image_path=ref,
+                    ollama_model="gpt-4o-mini",
+                    ollama_url="https://api.example.invalid/v1",
+                    llm_api_key="test-key-never-logged",
+                    allowed_roots=[Path(tmp)],
+                )
+            self.assertTrue(vlm_res["planner"].startswith("llm:"))
+            self.assertEqual(seen_req["auth"], "Bearer test-key-never-logged")
+            user_content = seen_req["body"]["messages"][1]["content"]
+            self.assertTrue(any(part.get("type") == "image_url" for part in user_content))
 
 
 class LiveBridgeAndStudioTests(unittest.TestCase):
@@ -273,6 +368,65 @@ class LiveBridgeAndStudioTests(unittest.TestCase):
                     with urllib.request.urlopen(req) as r:
                         planned = json.loads(r.read().decode("utf-8"))
                     self.assertEqual([o["action"] for o in planned["operations"]], ["create_primitive", "boxcutter_workflow"])
+
+                    # Test reference image upload in /api/live/plan
+                    import base64, struct, zlib
+                    def _tiny_png():
+                        def chunk(t, c):
+                            return struct.pack(">I", len(c)) + t + c + struct.pack(">I", zlib.crc32(t + c))
+                        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00\xc8\x28\x28\xc8\x28\x28\xc8\x28\x28\xc8\x28\x28" * 2)) + chunk(b"IEND", b"")
+
+                    ref_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/live/plan",
+                        data=json.dumps({
+                            "prompt": "build a futuristic reactor core",
+                            "ref_image": {"name": "ref.png", "data": base64.b64encode(_tiny_png()).decode("ascii")},
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(ref_req) as r:
+                        ref_planned = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual([o["action"] for o in ref_planned["operations"]], ["reference_image", "build_assembly"])
+
+                    # Verify ensure_modifier_order & compute_cutter_transform in blender_builders
+                    from redai.blender_builders import compute_cutter_transform, ensure_modifier_order
+                    class ModOrderList(list):
+                        def move(self, src, dst):
+                            item = self.pop(src)
+                            self.insert(dst, item)
+                    fake_obj = Obj(
+                        modifiers=ModOrderList([
+                            Obj(name="Bevel", type="BEVEL"),
+                            Obj(name="WeightedNormal", type="WEIGHTED_NORMAL"),
+                            Obj(name="Cut1", type="BOOLEAN"),
+                            Obj(name="Mirror", type="MIRROR"),
+                        ])
+                    )
+                    ordered = ensure_modifier_order(None, fake_obj)
+                    self.assertEqual(ordered, ["Mirror", "Cut1", "Bevel", "WeightedNormal"])
+
+                    class FakeVec(tuple):
+                        def __add__(self, o): return FakeVec(a + b for a, b in zip(self, o))
+                        def __sub__(self, o): return FakeVec(a - b for a, b in zip(self, o))
+                        def __mul__(self, s): return FakeVec(a * s for a in self)
+                        @property
+                        def x(self): return self[0]
+                        @property
+                        def y(self): return self[1]
+                        @property
+                        def z(self): return self[2]
+                    class FakeMat:
+                        def __matmul__(self, v): return v
+                    fake_target = Obj(
+                        matrix_world=FakeMat(),
+                        bound_box=[(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0), (-1, -1, 2), (1, -1, 2), (1, 1, 2), (-1, 1, 2)],
+                    )
+                    with patch.dict("sys.modules", {"mathutils": Obj(Vector=FakeVec)}):
+                        fake_bpy_ctx = Obj(context=Obj(view_layer=Obj(update=lambda: None)))
+                        geom = compute_cutter_transform(fake_bpy_ctx, fake_target, {"side": "front"})
+                    self.assertEqual(geom["axis"], "Y")
+                    self.assertEqual(geom["center"], [0.0, -1.0, 1.0])
 
                     # Cross-origin POST without Origin header must stay forbidden (403)
                     bad_req = urllib.request.Request(

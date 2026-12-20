@@ -159,8 +159,9 @@ python -m redai do "Create a steel cube named Chassis, hard ops sharpen width 0.
 ```
 
 - Uses an allowlisted action schema (`blender_schema.py`) and pushes Blender undo steps automatically.
-- Supports live **Hard Ops** (`hops`) / **Boxcutter** (`bc`) operators when available, with non-destructive native Boolean/Bevel/WeightedNormal fallbacks when an add-on or interactive context is unavailable.
-- Optional local Ollama planning can be enabled with `--ollama <model>` (or in the **Live Blender** Studio tab) and falls back automatically to the built-in multi-step planner.
+- Builds multi-part hard-surface assemblies (`sci_fi_crate`, `tank`, `turret`, `drone`, `console`, `weapon`, `building`, etc.), enforces clean `Mirror -> Boolean -> Bevel -> WeightedNormal` modifier ordering, and computes target-bounds-aware **Hard Ops** / **Boxcutter** cuts (`side`, `count` arrays).
+- Supports reference image proportions/palette analysis & Front viewport image planes, procedural shader nodes, 3-point/cyberpunk lighting, hero cameras, turntable/keyframe animation, armature rigging, and EEVEE/Cycles PNG rendering.
+- Optional local Ollama or OpenAI-compatible Vision LLM planning can be enabled with `--ollama` / `--llm-url` (or in the **Live Blender** Studio tab), falling back cleanly to the built-in multi-step planner.
 
 ## Inspect a saved scene
 

@@ -135,10 +135,12 @@ def main(argv=None):
     live.add_argument("--port", type=int, default=9876)
     live.add_argument("--background", action="store_true")
     do_cmd = commands.add_parser("do", help="Plan and optionally execute natural-language Blender instructions")
-    do_cmd.add_argument("prompt", help="Natural-language Blender/Hard Ops/Boxcutter instruction")
+    do_cmd.add_argument("prompt", nargs="?", default="", help="Natural-language Blender/Hard Ops/Boxcutter instruction")
     do_cmd.add_argument("--execute", action="store_true", help="Run the planned actions on live/headless Blender")
     do_cmd.add_argument("--port", type=int, default=9876)
-    do_cmd.add_argument("--ollama", help="Optional local Ollama model tag (e.g. qwen2.5-coder:7b)")
+    do_cmd.add_argument("--image", type=Path, help="Optional reference image (PNG/JPG) to analyze and display in Blender")
+    do_cmd.add_argument("--ollama", "--llm-model", dest="ollama", help="Optional Ollama or OpenAI-compatible LLM/VLM model tag")
+    do_cmd.add_argument("--llm-url", help="Optional Ollama (http://127.0.0.1:11434) or OpenAI/Kaggle /v1 URL")
     do_cmd.add_argument("--confirm-destructive", action="store_true", help="Allow delete_object or clear_scene")
     for command in (doctor, scene, repair, live, do_cmd):
         command.add_argument("--blender", help="Path to the Blender executable")
@@ -177,7 +179,12 @@ def main(argv=None):
                 pass
         try:
             plan_res = plan_instructions(
-                args.prompt, ctx, ollama_model=args.ollama, confirm_destructive=args.confirm_destructive
+                args.prompt,
+                ctx,
+                image_path=args.image,
+                ollama_model=args.ollama,
+                ollama_url=args.llm_url,
+                confirm_destructive=args.confirm_destructive,
             )
             out: dict = {"plan": plan_res}
             if args.execute:

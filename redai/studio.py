@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 from threading import Lock, Thread
+import time
 from urllib.parse import urlsplit
 
 from .blender_live import LiveBlenderClient, execute_headless_batch, launch_live_blender
@@ -73,21 +74,39 @@ class Studio:
         return data
 
     def live_context(self):
+        ctx = PlannerContext(output_dir=self.root)
         if self.live_client.is_connected():
             try:
-                return PlannerContext.from_live_ping(self.live_client.ping(), self.live_client.inspect_scene(audit=False))
+                ctx = PlannerContext.from_live_ping(self.live_client.ping(), self.live_client.inspect_scene(audit=False))
+                ctx.output_dir = self.root
             except Exception:
                 pass
-        return PlannerContext()
+        return ctx
+
+    def _save_live_reference(self, data):
+        ref = data.get("ref_image")
+        if not ref:
+            return None
+        refs_dir = self.root / "_live_refs"
+        refs_dir.mkdir(exist_ok=True)
+        # Ensure unique filename so repeated uploads never fail with FileExistsError
+        item = {"name": f"{int(time.time()*1000)}_{Path(ref['name']).name}", "data": ref["data"]}
+        return upload(refs_dir, item, texture=True)
 
     def live_plan(self, data):
         prompt = str(data.get("prompt", "")).strip()
-        if not prompt:
-            raise ValueError("Enter a Blender instruction first.")
-        ollama = str(data.get("ollama_model", "")).strip() or None
+        ref_path = self._save_live_reference(data)
+        if not prompt and not ref_path:
+            raise ValueError("Enter a Blender instruction or upload a reference image.")
+        model = str(data.get("ollama_model", "")).strip() or None
+        url = str(data.get("llm_url", "")).strip() or None
+        api_key = str(data.get("llm_api_key", "")).strip() or None
         confirm = bool(data.get("confirm_destructive", False))
+        place_plane = bool(data.get("place_reference_plane", True))
         return plan_instructions(
-            prompt, self.live_context(), ollama_model=ollama,
+            prompt, self.live_context(),
+            image_path=ref_path, place_reference_plane=place_plane,
+            ollama_model=model, ollama_url=url, llm_api_key=api_key,
             allowed_roots=[self.root], confirm_destructive=confirm,
         )
 
@@ -107,7 +126,7 @@ class Studio:
             )
             mode = "headless_fallback"
         else:
-            raise RuntimeError("Live Blender Bridge is offline. Click Launch Blender or start bridge_live.py.")
+            raise RuntimeError("Live Blender Bridge is offline. Click Launch Blender or start redai live.")
         return {"mode": mode, "plan": plan_res, "execution": exec_res, "live": self.live_status()}
 
     def live_launch(self):
@@ -125,6 +144,21 @@ class Studio:
         self.live_client.send([{"action": "export_asset", "params": {"filepath": str(preview_path), "format": "glb", "selected_only": False}}])
         scene = self.live_client.inspect_scene(audit=False)
         return {"url": "/live-preview.glb?t=" + str(int(os.stat(preview_path).st_mtime_ns)), "scene": scene}
+
+    def live_render_png(self, data):
+        if not self.live_client.is_connected():
+            raise RuntimeError("Connect to Live Blender first.")
+        render_path = self.root / "_live_render.png"
+        res = self.live_client.send([{
+            "action": "render_scene",
+            "params": {
+                "filepath": str(render_path),
+                "engine": str(data.get("engine", "AUTO")),
+                "resolution": int(data.get("resolution", 768)),
+                "samples": int(data.get("samples", 16)),
+            },
+        }])
+        return {"url": "/live-render.png?t=" + str(int(os.stat(render_path).st_mtime_ns)), "render": res["result"]}
 
     def job(self, key):
         if not re.fullmatch("[a-f0-9]{16}",key):
@@ -210,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlsplit(self.path).path
-        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview"}
+        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview", "/api/live/render"}
         if not self.trusted() or not self.headers.get("Origin") or route not in allowed_posts or self.headers.get("Content-Type")!="application/json":
             return self.send_error(403)
         try:
@@ -228,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(self.studio.live_execute(data), 200)
             if route == "/api/live/preview":
                 return self.respond(self.studio.live_preview_glb(), 200)
+            if route == "/api/live/render":
+                return self.respond(self.studio.live_render_png(data), 200)
         except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError) as exc:
             self.respond({"error":str(exc)},400)
 
@@ -242,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route == "/live-preview.glb":
                 path = self.studio.root / "_live_preview.glb"
+            elif route == "/live-render.png":
+                path = self.studio.root / "_live_render.png"
             elif route.startswith("/api/job/"):
                 return self.respond(self.studio.status(route.split("/")[-1]))
             elif route.startswith("/files/"):

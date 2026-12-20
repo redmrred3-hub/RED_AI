@@ -45,7 +45,7 @@ $('tabs').onclick=e=>{
   const previous=mode;
   mode=e.target.dataset.mode;
   if(mode==='edit'&&previous!=='edit')$('prompt').value='';
-  if(mode==='live'&&previous!=='live')$('prompt').value='Create a cube named Chassis, hard ops sharpen width 0.02, cut a box with boxcutter';
+  if(mode==='live'&&previous!=='live')$('prompt').value='Create a detailed sci-fi crate, setup studio lighting, hero camera';
   if(mode==='text'&&!$('prompt').value)$('prompt').value='A red robot waving';
   for(const b of $('tabs').children)b.classList.toggle('on',b===e.target);
   $('input').value='';$('reuse').checked=mode==='edit'&&!!current;route();
@@ -54,10 +54,11 @@ $('examples').onclick=e=>{if(e.target.tagName==='BUTTON')$('prompt').value='A re
 $('liveExamples').onclick=e=>{
   if(e.target.tagName!=='BUTTON')return;
   const presets={
-    'Cube + HOps Bevel':'Create a cube named Chassis, hard ops sharpen width 0.02, steel metallic material',
-    'Boxcutter Hole':'Boxcutter circle cut on center 0 0 0.5 size 0.7 0.7 1.4',
-    'Inset + Extrude Top':'Select top faces, inset 0.12, extrude 0.4',
-    'Mirror + Smooth':'Hard ops mirror on X, smooth shade'
+    'Sci-Fi Crate':'Create a detailed sci-fi crate, setup studio lighting, hero camera',
+    'Military Tank':'Build a military tank, cyberpunk red blue lighting, hero camera, turntable 120 frames',
+    'Boxcutter Vents':'Cut 3 vents on front with boxcutter, hard ops sharpen width 0.02',
+    'Cyberpunk Light + Cam':'Setup cyberpunk red blue lighting, hero camera',
+    'Turntable + Rig':'Add spine armature rig, animate turntable 120 frames'
   };
   $('prompt').value=presets[e.target.textContent]||e.target.textContent;
 };
@@ -72,24 +73,48 @@ async function refreshLive(){
     return s;
   }catch{return null}
 }
+async function syncLiveViewport(){
+  const r=await api('live/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  $('fallback').hidden=true;
+  $('title').textContent='Live Blender Scene';
+  $('stats').textContent=r.scene.mesh_totals.triangles.toLocaleString()+' tris · '+(r.scene.object_counts.MESH||0)+' meshes';
+  if(viewer)await viewer.load(r.url);
+}
+async function buildLivePayload(){
+  const ref=$('liveRefImage').files[0];
+  return {
+    prompt:$('prompt').value,
+    ref_image:ref?await read(ref):null,
+    place_reference_plane:$('liveRefPlane').checked,
+    llm_url:$('llmUrl').value,
+    ollama_model:$('ollamaModel').value,
+    llm_api_key:$('llmKey').value,
+    confirm_destructive:$('confirmDestructive').checked,
+    fallback_headless:true
+  };
+}
 $('liveLaunch').onclick=async()=>{
-  try{message('Launching Blender 5.1 with Live Bridge…',true);const r=await api('live/launch',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});message(r.status==='already_running'?'Connected to Blender 5.1 Live Bridge.':'Blender launched — wait a moment then click Sync Viewport.');await refreshLive();}
+  try{message('Launching Blender 5.1 with Live Bridge…',true);const r=await api('live/launch',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});message(r.status==='already_running'?'Connected to Blender 5.1 Live Bridge.':'Blender launched — wait a few seconds then click Sync 3D.');await refreshLive();}
   catch(e){message(e.message)}
 };
 $('livePlan').onclick=async()=>{
-  try{const p=await api('live/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('prompt').value,ollama_model:$('ollamaModel').value,confirm_destructive:$('confirmDestructive').checked})});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(p.operations,null,2);message(`Planned ${p.operations.length} Blender step(s) via ${p.planner}.`);}
+  try{const p=await api('live/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await buildLivePayload())});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(p.operations,null,2);message(`Planned ${p.operations.length} step(s) via ${p.planner}.`);}
   catch(e){message(e.message)}
 };
 $('liveRun').onclick=async()=>{
-  try{message('Executing in Live Blender…',true);const r=await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('prompt').value,ollama_model:$('ollamaModel').value,confirm_destructive:$('confirmDestructive').checked,fallback_headless:true})});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(r.execution.results||r.execution,null,2);message(`Executed via ${r.mode}.`);await refreshLive();}
+  try{message('Executing in Live Blender…',true);const r=await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await buildLivePayload())});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(r.execution.results||r.execution,null,2);if(r.mode==='live'){try{await syncLiveViewport()}catch{}}message(`Executed via ${r.mode}.`);await refreshLive();}
   catch(e){message(e.message)}
 };
 $('liveUndo').onclick=async()=>{
-  try{await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operations:[{action:'undo_step',params:{steps:1}}]})});message('Undid last Blender operation.');await refreshLive();}
+  try{await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operations:[{action:'undo_step',params:{steps:1}}]})});try{await syncLiveViewport()}catch{}message('Undid last Blender operation.');await refreshLive();}
   catch(e){message(e.message)}
 };
 $('liveRefresh').onclick=async()=>{
-  try{message('Syncing 3D viewport from Blender…',true);const r=await api('live/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});$('title').textContent='Live Blender Scene';$('stats').textContent=r.scene.mesh_totals.triangles.toLocaleString()+' tris · '+r.scene.object_counts.MESH+' meshes';if(viewer)await viewer.load(r.url);message();await refreshLive();}
+  try{message('Syncing 3D viewport from Blender…',true);await syncLiveViewport();message();await refreshLive();}
+  catch(e){message(e.message)}
+};
+$('liveRender').onclick=async()=>{
+  try{message('Rendering preview in Blender…',true);const r=await api('live/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({engine:'AUTO',resolution:768,samples:16})});$('fallback').src=r.url;$('fallback').hidden=false;message(`Rendered via ${r.render.engine}.`);}
   catch(e){message(e.message)}
 };
 $('route').onchange=$('reuse').onchange=route;

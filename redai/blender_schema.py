@@ -29,6 +29,8 @@ ALLOWED_ACTIONS = frozenset({
     "ping",
     "inspect_live_scene",
     "inspect_addons",
+    "build_assembly",
+    "reference_image",
     "create_primitive",
     "duplicate_object",
     "select_objects",
@@ -57,7 +59,15 @@ ALLOWED_ACTIONS = frozenset({
     "boxcutter_workflow",
     "unwrap_uvs",
     "assign_quick_material",
+    "assign_procedural_material",
     "mixer_apply_maps",
+    "setup_lighting",
+    "setup_camera",
+    "render_scene",
+    "setup_timeline",
+    "keyframe_transform",
+    "animate_turntable",
+    "create_armature",
     "import_asset",
     "export_asset",
     "undo_step",
@@ -65,6 +75,27 @@ ALLOWED_ACTIONS = frozenset({
     "delete_object",
     "clear_scene",
 })
+
+ASSEMBLY_PRESETS = frozenset({
+    "sci_fi_crate", "military_vehicle", "tank", "turret", "drone",
+    "spaceship", "building", "console", "weapon", "sword", "barrel", "table", "chair", "kitbash_prop",
+})
+REFERENCE_VIEWS = frozenset({"FRONT", "BACK", "RIGHT", "LEFT", "TOP"})
+BOXCUTTER_SIDES = frozenset({"auto", "top", "bottom", "front", "back", "left", "right", "through"})
+MATERIAL_PRESETS = frozenset({
+    "brushed_steel", "gunmetal", "titanium", "chrome", "painted_armor",
+    "weathered_metal", "carbon_fiber", "matte_plastic", "rubber", "oak_wood",
+    "concrete", "scifi_emissive", "glass",
+})
+LIGHTING_STYLES = frozenset({
+    "studio_3point", "dramatic_rim", "cyberpunk_red_blue", "daylight_sun", "moody_dark",
+})
+CAMERA_VIEWS = frozenset({"hero_3quarter", "front", "side", "top", "low_angle"})
+RENDER_ENGINES = frozenset({"AUTO", "EEVEE", "CYCLES"})
+KEYFRAME_INTERP = frozenset({"BEZIER", "LINEAR", "CONSTANT"})
+ARMATURE_PRESETS = frozenset({"single_bone", "spine_chain", "mech_limb", "turret_rig"})
+BIND_WEIGHTS = frozenset({"NONE", "AUTOMATIC", "ENVELOPE"})
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg"})
 
 PRIMITIVE_TYPES = frozenset({
     "cube", "sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "grid", "monkey", "empty",
@@ -256,6 +287,29 @@ def _validate_params(
         return p
     if action == "inspect_addons":
         return {}
+    if action == "build_assembly":
+        p["preset"] = _enum_val(raw.get("preset", "sci_fi_crate"), "preset", ASSEMBLY_PRESETS)
+        if raw.get("name") is not None:
+            p["name"] = _opt_ident(raw["name"], "name")
+        p["location"] = _vec(raw.get("location", [0.0, 0.0, 0.0]), "location")
+        p["scale"] = _finite_float(raw.get("scale", 1.0), "scale", 0.05, 50.0)
+        p["proportions"] = _vec(raw.get("proportions", [1.0, 1.0, 1.0]), "proportions", lo=0.2, hi=5.0)
+        p["primary_color"] = _color_rgba(raw.get("primary_color", [0.22, 0.25, 0.29, 1.0]), "primary_color")
+        p["accent_color"] = _color_rgba(raw.get("accent_color", [0.85, 0.14, 0.16, 1.0]), "accent_color")
+        p["detail_level"] = _enum_val(raw.get("detail_level", "high"), "detail_level", {"standard", "high"})
+        return p
+    if action == "reference_image":
+        p["filepath"] = _safe_path(
+            raw.get("filepath"), "filepath", allowed_roots=allowed_roots,
+            must_exist=False, allowed_exts=IMAGE_EXTENSIONS,
+        )
+        p["view"] = _enum_val(raw.get("view", "FRONT"), "view", REFERENCE_VIEWS, upper=True)
+        p["size"] = _finite_float(raw.get("size", 3.0), "size", 0.2, 100.0)
+        p["opacity"] = _finite_float(raw.get("opacity", 0.55), "opacity", 0.05, 1.0)
+        p["offset"] = _vec(raw.get("offset", [0.0, 0.0, 0.0]), "offset")
+        if raw.get("name") is not None:
+            p["name"] = _opt_ident(raw["name"], "name")
+        return p
     if action == "create_primitive":
         p["primitive"] = _enum_val(raw.get("primitive", "cube"), "primitive", PRIMITIVE_TYPES)
         if raw.get("name") is not None:
@@ -479,11 +533,19 @@ def _validate_params(
         p["operation"] = _enum_val(raw.get("operation", "box_cut"), "operation", BOXCUTTER_OPS)
         if raw.get("target") is not None:
             p["target"] = _opt_ident(raw["target"], "target")
-        p["center"] = _vec(raw.get("center", [0.0, 0.0, 0.5]), "center")
-        p["size"] = _vec(raw.get("size", [0.8, 0.8, 1.2]), "size", lo=0.001, hi=500.0)
-        p["depth"] = _finite_float(raw.get("depth", 1.2), "depth", 0.001, 500.0)
-        p["axis"] = _enum_val(raw.get("axis", "Z"), "axis", {"X", "Y", "Z"}, upper=True)
+        p["side"] = _enum_val(raw.get("side", "auto"), "side", BOXCUTTER_SIDES)
+        if raw.get("center") is not None:
+            p["center"] = _vec(raw["center"], "center")
+        if raw.get("size") is not None:
+            p["size"] = _vec(raw["size"], "size", lo=0.001, hi=500.0)
+        if raw.get("depth") is not None:
+            p["depth"] = _finite_float(raw["depth"], "depth", 0.001, 500.0)
+        if raw.get("axis") is not None:
+            p["axis"] = _enum_val(raw["axis"], "axis", {"X", "Y", "Z"}, upper=True)
         p["segments"] = _int_val(raw.get("segments", 24), "segments", 3, 128)
+        p["count"] = _int_val(raw.get("count", 1), "count", 1, 16)
+        p["spacing"] = _finite_float(raw.get("spacing", 1.4), "spacing", 0.5, 10.0)
+        p["bevel_after"] = _bool_val(raw.get("bevel_after", True), "bevel_after")
         p["apply_cut"] = _bool_val(raw.get("apply_cut", False), "apply_cut")
         p["prefer_addon"] = _bool_val(raw.get("prefer_addon", True), "prefer_addon")
         return p
@@ -501,6 +563,87 @@ def _validate_params(
         p["base_color"] = _color_rgba(raw.get("base_color", [0.75, 0.14, 0.16, 1.0]), "base_color")
         p["metallic"] = _finite_float(raw.get("metallic", 0.2), "metallic", 0.0, 1.0)
         p["roughness"] = _finite_float(raw.get("roughness", 0.35), "roughness", 0.0, 1.0)
+        return p
+    if action == "assign_procedural_material":
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["preset"] = _enum_val(raw.get("preset", "brushed_steel"), "preset", MATERIAL_PRESETS)
+        if raw.get("name") is not None:
+            p["name"] = _opt_ident(raw["name"], "name")
+        if raw.get("base_color") is not None:
+            p["base_color"] = _color_rgba(raw["base_color"], "base_color")
+        if raw.get("metallic") is not None:
+            p["metallic"] = _finite_float(raw["metallic"], "metallic", 0.0, 1.0)
+        if raw.get("roughness") is not None:
+            p["roughness"] = _finite_float(raw["roughness"], "roughness", 0.0, 1.0)
+        p["wear"] = _finite_float(raw.get("wear", 0.25), "wear", 0.0, 1.0)
+        p["scale"] = _finite_float(raw.get("scale", 5.0), "scale", 0.1, 200.0)
+        p["emission_strength"] = _finite_float(raw.get("emission_strength", 4.0), "emission_strength", 0.0, 50.0)
+        p["selection_only"] = _bool_val(raw.get("selection_only", False), "selection_only")
+        return p
+    if action == "setup_lighting":
+        p["style"] = _enum_val(raw.get("style", "studio_3point"), "style", LIGHTING_STYLES)
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["intensity"] = _finite_float(raw.get("intensity", 1.0), "intensity", 0.05, 25.0)
+        p["world_strength"] = _finite_float(raw.get("world_strength", 0.35), "world_strength", 0.0, 5.0)
+        return p
+    if action == "setup_camera":
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["view"] = _enum_val(raw.get("view", "hero_3quarter"), "view", CAMERA_VIEWS)
+        p["lens_mm"] = _finite_float(raw.get("lens_mm", 50.0), "lens_mm", 10.0, 250.0)
+        p["distance_scale"] = _finite_float(raw.get("distance_scale", 1.35), "distance_scale", 0.4, 8.0)
+        p["name"] = _opt_ident(raw.get("name", "RED_AI_Camera"), "name") or "RED_AI_Camera"
+        return p
+    if action == "render_scene":
+        p["filepath"] = _safe_path(
+            raw.get("filepath"), "filepath", allowed_roots=allowed_roots,
+            must_exist=False, allowed_exts={".png", ".jpg", ".jpeg"},
+        )
+        p["engine"] = _enum_val(raw.get("engine", "AUTO"), "engine", RENDER_ENGINES, upper=True)
+        p["resolution"] = _int_val(raw.get("resolution", 768), "resolution", 128, 2048)
+        p["samples"] = _int_val(raw.get("samples", 16), "samples", 1, 256)
+        return p
+    if action == "setup_timeline":
+        p["frame_start"] = _int_val(raw.get("frame_start", 1), "frame_start", 0, 100000)
+        p["frame_end"] = _int_val(raw.get("frame_end", 120), "frame_end", 1, 100000)
+        if p["frame_end"] < p["frame_start"]:
+            raise BlenderValidationError("'frame_end' must be >= 'frame_start'")
+        p["fps"] = _int_val(raw.get("fps", 24), "fps", 1, 240)
+        if raw.get("current_frame") is not None:
+            p["current_frame"] = _int_val(raw["current_frame"], "current_frame", 0, 100000)
+        return p
+    if action == "keyframe_transform":
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["frame"] = _int_val(raw.get("frame", 1), "frame", 0, 100000)
+        if raw.get("location") is not None:
+            p["location"] = _vec(raw["location"], "location")
+        if raw.get("rotation_deg") is not None:
+            p["rotation_deg"] = _vec(raw["rotation_deg"], "rotation_deg", lo=-36000, hi=36000)
+        if raw.get("scale") is not None:
+            p["scale"] = _vec(raw["scale"], "scale", lo=0.001, hi=1000.0)
+        p["interpolation"] = _enum_val(raw.get("interpolation", "BEZIER"), "interpolation", KEYFRAME_INTERP, upper=True)
+        return p
+    if action == "animate_turntable":
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["frame_start"] = _int_val(raw.get("frame_start", 1), "frame_start", 0, 100000)
+        p["frame_end"] = _int_val(raw.get("frame_end", 120), "frame_end", 2, 100000)
+        if p["frame_end"] <= p["frame_start"]:
+            raise BlenderValidationError("'frame_end' must exceed 'frame_start'")
+        p["fps"] = _int_val(raw.get("fps", 24), "fps", 1, 120)
+        p["axis"] = _enum_val(raw.get("axis", "Z"), "axis", {"X", "Y", "Z"}, upper=True)
+        p["revolutions"] = _finite_float(raw.get("revolutions", 1.0), "revolutions", -10.0, 10.0)
+        return p
+    if action == "create_armature":
+        p["preset"] = _enum_val(raw.get("preset", "spine_chain"), "preset", ARMATURE_PRESETS)
+        if raw.get("target") is not None:
+            p["target"] = _opt_ident(raw["target"], "target")
+        p["name"] = _opt_ident(raw.get("name", "RED_AI_Rig"), "name") or "RED_AI_Rig"
+        p["bind_weights"] = _enum_val(raw.get("bind_weights", "NONE"), "bind_weights", BIND_WEIGHTS, upper=True)
+        p["bones_count"] = _int_val(raw.get("bones_count", 3), "bones_count", 1, 12)
         return p
     if action == "mixer_apply_maps":
         if raw.get("target") is not None:
@@ -595,6 +738,8 @@ def describe_schema_for_prompt() -> str:
         '{"action": "<name>", "params": {...}}):\n'
         "- inspect_live_scene: {audit: bool}\n"
         "- inspect_addons: {}\n"
+        "- build_assembly: {preset: sci_fi_crate|military_vehicle|tank|turret|drone|spaceship|building|console|weapon|sword|barrel|table|chair|kitbash_prop, name, location:[x,y,z], scale, proportions:[sx,sy,sz], primary_color:[r,g,b], accent_color:[r,g,b], detail_level: standard|high}\n"
+        "- reference_image: {filepath, view: FRONT|BACK|RIGHT|LEFT|TOP, size, opacity, offset:[x,y,z], name}\n"
         "- create_primitive: {primitive: cube|sphere|ico_sphere|cylinder|cone|torus|plane|grid|monkey|empty, name, location:[x,y,z], rotation_deg:[x,y,z], scale:[x,y,z], size, segments}\n"
         "- duplicate_object: {target, linked:bool, offset:[x,y,z], new_name}\n"
         "- select_objects: {names:[str], active:str, deselect_all:bool}\n"
@@ -619,10 +764,18 @@ def describe_schema_for_prompt() -> str:
         "- apply_modifier: {target, modifier_name}\n"
         "- boolean_cut: {target, cutter, operation: DIFFERENCE|UNION|INTERSECT, solver: EXACT|FAST|FLOAT, apply_cut:bool, hide_cutter:bool, bevel_after:bool, bevel_width, bevel_segments}\n"
         "- hardops_workflow: {operation: sharpen|bevel_finish|mirror|array|solidify|boolean_diff|boolean_union|boolean_slice|weighted_normals|clean_mesh|smart_apply, target, cutter, axis: X|Y|Z, width, thickness, count, segments, offset:[x,y,z], prefer_addon:bool}\n"
-        "- boxcutter_workflow: {operation: box_cut|circle_cut|ngon_cut|slice_cut|inset_cut|extract_bevel, target, center:[x,y,z], size:[x,y,z], depth, axis: X|Y|Z, segments, apply_cut:bool, prefer_addon:bool}\n"
+        "- boxcutter_workflow: {operation: box_cut|circle_cut|ngon_cut|slice_cut|inset_cut|extract_bevel, target, side: auto|top|bottom|front|back|left|right|through, center:[x,y,z], size:[x,y,z], depth, axis: X|Y|Z, segments, count:1..16, spacing, bevel_after:bool, apply_cut:bool, prefer_addon:bool}\n"
         "- invoke_addon_operator: {namespace: hops|boxcutter|bc, operator, kwargs:{...}, target, mode}\n"
         "- unwrap_uvs: {target, method: smart_project|cube_project, angle_limit_deg, island_margin}\n"
         "- assign_quick_material: {target, name, base_color:[r,g,b], metallic, roughness}\n"
+        "- assign_procedural_material: {target, preset: brushed_steel|gunmetal|titanium|chrome|painted_armor|weathered_metal|carbon_fiber|matte_plastic|rubber|oak_wood|concrete|scifi_emissive|glass, base_color:[r,g,b], roughness, metallic, wear, scale, emission_strength, selection_only:bool}\n"
+        "- setup_lighting: {style: studio_3point|dramatic_rim|cyberpunk_red_blue|daylight_sun|moody_dark, target, intensity, world_strength}\n"
+        "- setup_camera: {target, view: hero_3quarter|front|side|top|low_angle, lens_mm, distance_scale}\n"
+        "- render_scene: {filepath, engine: AUTO|EEVEE|CYCLES, resolution, samples}\n"
+        "- setup_timeline: {frame_start, frame_end, fps, current_frame}\n"
+        "- keyframe_transform: {target, frame, location:[x,y,z], rotation_deg:[x,y,z], scale:[x,y,z], interpolation: BEZIER|LINEAR|CONSTANT}\n"
+        "- animate_turntable: {target, frame_start, frame_end, fps, axis: X|Y|Z, revolutions}\n"
+        "- create_armature: {preset: single_bone|spine_chain|mech_limb|turret_rig, target, name, bind_weights: NONE|AUTOMATIC|ENVELOPE, bones_count}\n"
         "- undo_step / redo_step: {steps:int}\n"
         "- delete_object (destructive): {target}\n"
         "- clear_scene (destructive): {}"

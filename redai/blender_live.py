@@ -207,9 +207,7 @@ def _apply_smooth_shading(bpy, obj, smooth: bool = True, auto_smooth_deg: Option
                 pass
 
 
-def _make_cutter_mesh(bpy, kind: str, center: Sequence[float], size: Sequence[float], axis: str, segments: int, name: str):
-    from mathutils import Matrix
-
+def _make_cutter_mesh(bpy, kind: str, center: Sequence[float], size: Sequence[float], axis: str, segments: int, name: str, count: int = 1, spacing: float = 1.4):
     _ensure_object_mode(bpy)
     with _view3d_override(bpy):
         if kind == "circle_cut":
@@ -231,6 +229,15 @@ def _make_cutter_mesh(bpy, kind: str, center: Sequence[float], size: Sequence[fl
         cutter.rotation_euler = (0.0, math.pi / 2.0, 0.0)
     elif axis == "Y":
         cutter.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+    if count > 1:
+        # Shrink single slot proportionally when creating an array of vents/holes
+        cutter.scale = (1.0 / (count * 0.85), 1.0, 1.0)
+        with _view3d_override(bpy):
+            bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        arr = cutter.modifiers.new(name="BC_Array", type="ARRAY")
+        arr.count = count
+        arr.use_relative_offset = True
+        arr.relative_offset_displace = (spacing, 0.0, 0.0)
     cutter.display_type = "WIRE"
     cutter.hide_render = True
     cutters_coll = _ensure_collection(bpy, "Cutters")
@@ -318,6 +325,16 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         return {"action": "redo_step", "redone": done}
 
     _push_undo(bpy, f"RED AI: {action}")
+
+    if action == "build_assembly":
+        from redai.blender_builders import build_assembly_in_blender
+        _ensure_object_mode(bpy)
+        return build_assembly_in_blender(bpy, _view3d_override, p)
+
+    if action == "reference_image":
+        from redai.blender_builders import place_reference_image
+        _ensure_object_mode(bpy)
+        return place_reference_image(bpy, _view3d_override, p)
 
     if action == "create_primitive":
         _ensure_object_mode(bpy)
@@ -589,6 +606,7 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         return {"action": action, "object": obj.name, "applied": p["modifier_name"]}
 
     if action == "boolean_cut":
+        from redai.blender_builders import add_finishing_bevel, ensure_modifier_order
         target = _resolve_object(bpy, p["target"])
         cutter = _resolve_object(bpy, p["cutter"])
         if target is None or cutter is None:
@@ -604,11 +622,9 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
             with _view3d_override(bpy):
                 bpy.ops.object.modifier_apply(modifier=mod.name)
         if p["bevel_after"]:
-            bev = target.modifiers.new(name="RED_Bevel", type="BEVEL")
-            bev.width = p["bevel_width"]
-            bev.segments = p["bevel_segments"]
-            bev.limit_method = "ANGLE"
-            bev.harden_normals = True
+            add_finishing_bevel(bpy, _view3d_override, target, width=p["bevel_width"], segments=p["bevel_segments"])
+        else:
+            ensure_modifier_order(bpy, target)
         return {"action": action, "target": target.name, "cutter": cutter.name, "operation": p["operation"], "applied": p["apply_cut"]}
 
     # ------------------------------------------------------------------
@@ -648,26 +664,25 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                 addon_used = _try_addon_op(bpy, "hops", op_map[wf]) or _try_addon_op(bpy, "hardops", op_map[wf])
         # Guarantee reproducible geometry / modifier result if add-on absent or modal
         if addon_used is None:
+            from redai.blender_builders import add_finishing_bevel, ensure_modifier_order
+
             if wf in {"sharpen", "bevel_finish"}:
-                bev = obj.modifiers.get("Bevel") or obj.modifiers.new(name="Bevel", type="BEVEL")
-                bev.width = p["width"]
-                bev.segments = p["segments"]
-                bev.limit_method = "ANGLE"
-                bev.angle_limit = math.radians(30.0)
-                bev.harden_normals = True
-                _apply_smooth_shading(bpy, obj, smooth=True, auto_smooth_deg=35.0)
+                add_finishing_bevel(bpy, _view3d_override, obj, width=p["width"], segments=p["segments"])
             elif wf == "mirror":
                 mir = obj.modifiers.new(name="HOps_Mirror", type="MIRROR")
                 axis_idx = {"X": 0, "Y": 1, "Z": 2}[p["axis"]]
                 mir.use_axis = (axis_idx == 0, axis_idx == 1, axis_idx == 2)
+                ensure_modifier_order(bpy, obj)
             elif wf == "array":
                 arr = obj.modifiers.new(name="HOps_Array", type="ARRAY")
                 arr.count = p["count"]
                 arr.use_relative_offset = True
                 arr.relative_offset_displace = tuple(p["offset"])
+                ensure_modifier_order(bpy, obj)
             elif wf == "solidify":
                 sol = obj.modifiers.new(name="HOps_Solidify", type="SOLIDIFY")
                 sol.thickness = p["thickness"]
+                ensure_modifier_order(bpy, obj)
             elif wf in {"boolean_diff", "boolean_union", "boolean_slice"}:
                 if not p.get("cutter"):
                     raise ValueError(f"Hard Ops '{wf}' requires a 'cutter' object")
@@ -677,6 +692,7 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                 cutter.display_type = "WIRE"
                 cutter.hide_render = True
                 _move_to_collection(cutter, _ensure_collection(bpy, "Cutters"))
+                ensure_modifier_order(bpy, obj)
                 if wf == "boolean_slice":
                     with _view3d_override(bpy):
                         bpy.ops.object.duplicate()
@@ -684,10 +700,12 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                     for mod in reversed(list(sliced.modifiers)):
                         if mod.type == "BOOLEAN" and mod.object == cutter:
                             mod.operation = "INTERSECT"
+                            break
             elif wf == "weighted_normals":
                 _apply_smooth_shading(bpy, obj, smooth=True, auto_smooth_deg=35.0)
-                wn = obj.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
+                wn = obj.modifiers.get("WeightedNormal") or obj.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
                 wn.keep_sharp = True
+                ensure_modifier_order(bpy, obj)
             elif wf == "clean_mesh":
                 from redai.scene_probe import clean_mesh
                 clean_mesh(obj.data, ["--remove-wires", "--remove-zero-area"], apply=True)
@@ -699,17 +717,21 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         return {"action": action, "workflow": wf, "object": obj.name, "addon_used": addon_used}
 
     if action == "boxcutter_workflow":
+        from redai.blender_builders import add_finishing_bevel, compute_cutter_transform, ensure_modifier_order
+
         target = _resolve_object(bpy, p.get("target"))
         if target is None or target.type != "MESH":
             raise ValueError("Boxcutter workflow requires an active MESH target")
         _select_only(bpy, [target], active=target)
         wf = p["operation"]
-        size = list(p["size"])
-        size[2] = p.get("depth", size[2])
-        cutter = _make_cutter_mesh(bpy, wf, p["center"], size, p["axis"], p["segments"], f"BC_{target.name}_{wf}")
+        geom = compute_cutter_transform(bpy, target, p)
+        cutter = _make_cutter_mesh(
+            bpy, wf, geom["center"], geom["size"], geom["axis"], p["segments"],
+            f"BC_{target.name}_{wf}", count=p.get("count", 1), spacing=p.get("spacing", 1.4),
+        )
         if wf == "inset_cut":
             sol = cutter.modifiers.new(name="BC_Solidify", type="SOLIDIFY")
-            sol.thickness = min(size[0], size[1]) * 0.15
+            sol.thickness = min(geom["size"][0], geom["size"][1]) * 0.15
         mod = _add_boolean_modifier(target, cutter, operation="DIFFERENCE", name=f"BC_{wf}")
         extra = None
         if wf == "slice_cut":
@@ -718,16 +740,11 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                 bpy.ops.object.duplicate()
             slice_obj = bpy.context.active_object
             slice_obj.name = f"{target.name}_Slice"
-            for m in slice_obj.modifiers:
+            for m in reversed(list(slice_obj.modifiers)):
                 if m.type == "BOOLEAN" and m.object == cutter:
                     m.operation = "INTERSECT"
+                    break
             extra = slice_obj.name
-        elif wf == "extract_bevel":
-            bev = target.modifiers.new(name="BC_Bevel", type="BEVEL")
-            bev.width = 0.015
-            bev.segments = 3
-            bev.limit_method = "ANGLE"
-            bev.harden_normals = True
         bc_operator_used = None
         if p["apply_cut"]:
             _select_only(bpy, [target], active=target)
@@ -736,16 +753,21 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
             if bc_operator_used is None and mod.name in target.modifiers:
                 with _view3d_override(bpy):
                     bpy.ops.object.modifier_apply(modifier=mod.name)
+        if wf == "extract_bevel" or p.get("bevel_after", True):
+            add_finishing_bevel(bpy, _view3d_override, target, width=0.015, segments=3)
+        else:
+            ensure_modifier_order(bpy, target)
         info = _addon_status(bpy)
         return {
             "action": action,
             "workflow": wf,
+            "side": geom["side"],
             "target": target.name,
             "cutter": cutter.name,
             "slice_object": extra,
             "boxcutter_addon_detected": info["boxcutter_available"],
             "bc_operator_used": bc_operator_used,
-            "note": "Executed precision non-destructive cutter pipeline (interactive Boxcutter viewport draw stays mouse-driven).",
+            "modifier_stack": [m.name for m in target.modifiers],
         }
 
     # ------------------------------------------------------------------
@@ -780,6 +802,79 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         for face in obj.data.polygons:
             face.material_index = 0
         return {"action": action, "object": obj.name, "material": mat.name}
+
+    if action == "assign_procedural_material":
+        from redai.blender_builders import assign_material_to_mesh, create_procedural_material
+        obj = _resolve_object(bpy, p.get("target"))
+        mat = create_procedural_material(
+            bpy,
+            p["preset"],
+            name=p.get("name"),
+            base_color=p.get("base_color"),
+            metallic=p.get("metallic"),
+            roughness=p.get("roughness"),
+            wear=p["wear"],
+            scale=p["scale"],
+            emission_strength=p["emission_strength"],
+        )
+        assign_material_to_mesh(bpy, _view3d_override, obj, mat, selection_only=p["selection_only"])
+        return {"action": action, "object": obj.name, "material": mat.name, "preset": p["preset"]}
+
+    if action == "setup_lighting":
+        from redai.blender_builders import setup_lighting_in_blender
+        _ensure_object_mode(bpy)
+        return setup_lighting_in_blender(bpy, _view3d_override, p)
+
+    if action == "setup_camera":
+        from redai.blender_builders import setup_camera_in_blender
+        _ensure_object_mode(bpy)
+        return setup_camera_in_blender(bpy, _view3d_override, p)
+
+    if action == "render_scene":
+        from redai.blender_builders import render_scene_in_blender
+        _ensure_object_mode(bpy)
+        return render_scene_in_blender(bpy, _view3d_override, p)
+
+    if action == "setup_timeline":
+        scene = bpy.context.scene
+        scene.frame_start = p["frame_start"]
+        scene.frame_end = p["frame_end"]
+        scene.render.fps = p["fps"]
+        if "current_frame" in p:
+            scene.frame_set(p["current_frame"])
+        return {"action": action, "frames": [scene.frame_start, scene.frame_end], "fps": scene.render.fps}
+
+    if action == "keyframe_transform":
+        obj = _resolve_object(bpy, p.get("target"))
+        if obj is None:
+            raise ValueError("No object to keyframe")
+        scene = bpy.context.scene
+        scene.frame_set(p["frame"])
+        if "location" in p:
+            obj.location = tuple(p["location"])
+            obj.keyframe_insert(data_path="location", frame=p["frame"])
+        if "rotation_deg" in p:
+            obj.rotation_euler = tuple(math.radians(a) for a in p["rotation_deg"])
+            obj.keyframe_insert(data_path="rotation_euler", frame=p["frame"])
+        if "scale" in p:
+            obj.scale = tuple(p["scale"])
+            obj.keyframe_insert(data_path="scale", frame=p["frame"])
+        if obj.animation_data and obj.animation_data.action and hasattr(obj.animation_data.action, "fcurves"):
+            for fc in obj.animation_data.action.fcurves:
+                for kp in fc.keyframe_points:
+                    if int(kp.co.x) == p["frame"]:
+                        kp.interpolation = p["interpolation"]
+        return {"action": action, "object": obj.name, "frame": p["frame"]}
+
+    if action == "animate_turntable":
+        from redai.blender_builders import animate_turntable_in_blender
+        _ensure_object_mode(bpy)
+        return animate_turntable_in_blender(bpy, _view3d_override, _resolve_object, p)
+
+    if action == "create_armature":
+        from redai.blender_builders import create_armature_in_blender
+        _ensure_object_mode(bpy)
+        return create_armature_in_blender(bpy, _view3d_override, _resolve_object, p)
 
     if action == "mixer_apply_maps":
         from redai.blender_build import mixer_material

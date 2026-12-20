@@ -8,12 +8,14 @@ fallback to Stage A when unavailable.
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Sequence
+import struct
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
 
@@ -21,6 +23,114 @@ from redai.blender_schema import (
     describe_schema_for_prompt,
     validate_batch,
 )
+
+ASSEMBLY_KEYWORDS = [
+    (r"\b(?:sci[- ]?fi\s+crate|ammo\s+box|cargo\s+(?:crate|box)|crate)\b", "sci_fi_crate"),
+    (r"\b(?:tank|military\s+vehicle|armored\s+vehicle|apc|ifv|rover|buggy)\b", "military_vehicle"),
+    (r"\b(?:turret|sentry|autocannon|artillery)\b", "turret"),
+    (r"\b(?:spaceship|starfighter|shuttle|spacecraft)\b", "spaceship"),
+    (r"\b(?:drone|quadcopter|uav)\b", "drone"),
+    (r"\b(?:abandoned\s+building|building|bunker|outpost|tower|house|structure)\b", "building"),
+    (r"\b(?:console|terminal|control\s+panel|computer\s+desk|server\s+rack)\b", "console"),
+    (r"\b(?:rifle|blaster|gun|weapon|carbine|pistol)\b", "weapon"),
+    (r"\b(?:sword|katana|blade)\b", "sword"),
+    (r"\b(?:barrel|drum|oil\s+drum)\b", "barrel"),
+    (r"\b(?:desk|table|workbench)\b", "table"),
+    (r"\b(?:chair|seat|throne)\b", "chair"),
+]
+
+PROCEDURAL_MAT_PATTERNS = [
+    (r"\bbrushed\s+(?:steel|metal)\b", "brushed_steel"),
+    (r"\bgunmetal\b", "gunmetal"),
+    (r"\btitanium\b", "titanium"),
+    (r"\bchrome\b", "chrome"),
+    (r"\bpainted\s+armor\b|\barmor\s+paint\b", "painted_armor"),
+    (r"\bweathered\b|\brusted\b|\bworn\b", "weathered_metal"),
+    (r"\bcarbon\s*fiber\b", "carbon_fiber"),
+    (r"\bmatte\s+plastic\b|\bpolymer\b", "matte_plastic"),
+    (r"\brubber\b|\btire\b", "rubber"),
+    (r"\boak\b|\bwood(?:en)?\b", "oak_wood"),
+    (r"\bconcrete\b|\bstone\b|\bcement\b", "concrete"),
+    (r"\bemissive\b|\bglow(?:ing)?\b|\bneon\b|\bled\b", "scifi_emissive"),
+    (r"\bglass\b|\bvisor\b|\bcanopy\b|\btransparent\b", "glass"),
+]
+
+
+def _png_size_header(path: Path) -> Optional[Tuple[int, int]]:
+    with path.open("rb") as f:
+        head = f.read(24)
+    if len(head) >= 24 and head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+        return struct.unpack(">II", head[16:24])
+    return None
+
+
+def inspect_reference_image(image_path: Path | str) -> Dict[str, Any]:
+    """Analyze a reference image for aspect ratio, proportions, and dominant colors."""
+    p = Path(image_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Reference image not found: {p}")
+
+    width, height = 1024, 1024
+    primary_rgb = [0.22, 0.25, 0.29, 1.0]
+    accent_rgb = [0.85, 0.14, 0.16, 1.0]
+    used_pil = False
+
+    try:
+        from PIL import Image
+        with Image.open(p) as im:
+            width, height = im.size
+            thumb = im.convert("RGBA")
+            thumb.thumbnail((48, 48))
+            raw_pixels = thumb.get_flattened_data() if hasattr(thumb, "get_flattened_data") else thumb.getdata()
+            pixels = [px for px in raw_pixels if px[3] > 32]
+            if pixels:
+                # Bucket pixels coarsely to pick base body color and brightest saturated accent
+                dark_cands = []
+                sat_cands = []
+                for r, g, b, _a in pixels:
+                    rn, gn, bn = r / 255.0, g / 255.0, b / 255.0
+                    mx, mn = max(rn, gn, bn), min(rn, gn, bn)
+                    sat = (mx - mn) / mx if mx > 1e-4 else 0.0
+                    lum = 0.2126 * rn + 0.7152 * gn + 0.0722 * bn
+                    if lum < 0.92 and sat < 0.35:
+                        dark_cands.append((rn, gn, bn))
+                    if sat >= 0.30 and 0.15 <= lum <= 0.90:
+                        sat_cands.append((sat * lum, rn, gn, bn))
+                if dark_cands:
+                    n = len(dark_cands)
+                    primary_rgb = [
+                        round(sum(c[0] for c in dark_cands) / n, 3),
+                        round(sum(c[1] for c in dark_cands) / n, 3),
+                        round(sum(c[2] for c in dark_cands) / n, 3),
+                        1.0,
+                    ]
+                if sat_cands:
+                    sat_cands.sort(reverse=True)
+                    _, ar, ag, ab = sat_cands[0]
+                    accent_rgb = [round(ar, 3), round(ag, 3), round(ab, 3), 1.0]
+            used_pil = True
+    except Exception:
+        dims = _png_size_header(p)
+        if dims:
+            width, height = dims
+
+    aspect = round(max(0.25, min(4.0, width / max(1, height))), 3)
+    orientation = "wide" if aspect > 1.2 else ("tall" if aspect < 0.85 else "balanced")
+    if aspect >= 1.0:
+        proportions = [min(2.2, round(aspect, 2)), 1.0, max(0.55, round(1.0 / aspect, 2))]
+    else:
+        proportions = [max(0.55, round(aspect, 2)), 1.0, min(2.2, round(1.0 / aspect, 2))]
+    return {
+        "filepath": str(p),
+        "width": int(width),
+        "height": int(height),
+        "aspect_ratio": aspect,
+        "orientation": orientation,
+        "proportions": proportions,
+        "primary_color": primary_rgb,
+        "accent_color": accent_rgb,
+        "pil_analyzed": used_pil,
+    }
 
 COLOR_RGB = {
     "red": [0.85, 0.08, 0.08, 1.0],
@@ -72,6 +182,9 @@ class PlannerContext:
     boxcutter_available: bool = False
     in_edit_mode: bool = False
     last_created: Optional[str] = None
+    reference_image: Optional[Dict[str, Any]] = None
+    output_dir: Optional[Path] = None
+    place_reference_plane: bool = True
     history: List[str] = field(default_factory=list)
 
     @classmethod
@@ -196,11 +309,11 @@ def _compile_clause(clause: str, ctx: PlannerContext) -> List[Dict[str, Any]]:
             p["target"] = tgt
         return [{"action": "set_mode", "params": p}]
 
-    # 5. Boxcutter hard-surface cuts
-    is_boxcutter = bool(re.search(r"\b(?:box\s*cutter|boxcutter|bc)\b|\b(?:circle|ngon|slice|inset)\s+cut\b|\bcut\s+(?:a\s+)?(?:box|hole|slot|circle|cylinder|ngon|slice)\b|\bextract\s+bevel\b", low))
+    # 5. Boxcutter hard-surface cuts (target-bounds-aware side + optional array count)
+    is_boxcutter = bool(re.search(r"\b(?:box\s*cutter|boxcutter|bc)\b|\b(?:circle|ngon|slice|inset)\s+cut\b|\bcut\s+(?:\d+\s+)?(?:box|hole|holes|vent|vents|slot|slots|circle|cylinder|ngon|slice)\b|\bextract\s+bevel\b", low))
     if is_boxcutter:
         tgt = _infer_target(clause, ctx)
-        if re.search(r"\b(?:circle|round|cylinder|hole)\b", low):
+        if re.search(r"\b(?:circle|round|cylinder|holes?)\b", low):
             wf = "circle_cut"
         elif "ngon" in low:
             wf = "ngon_cut"
@@ -212,20 +325,35 @@ def _compile_clause(clause: str, ctx: PlannerContext) -> List[Dict[str, Any]]:
             wf = "extract_bevel"
         else:
             wf = "box_cut"
-        center = _extract_vec3(clause, "at|center") or [0.0, 0.0, 0.5]
-        size = _extract_vec3(clause, "size") or [0.8, 0.8, 1.2]
-        depth = _first_float(low, [r"\bdepth\s+(-?\d+(?:\.\d+)?)"], size[2]) or 1.2
+        side = "auto"
+        for sname in ("top", "bottom", "front", "back", "left", "right", "through"):
+            if re.search(rf"\b{sname}\b", low):
+                side = sname
+                break
+        if "side" in low and side == "auto":
+            side = "right"
         segs = _first_int(low, [r"\bsegments?\s+(\d+)"], 24) or 24
-        params = {
+        count = _first_int(low, [r"\b(\d+)\s+(?:vents?|slots?|holes?|cuts?)\b", r"\bcount\s+(\d+)\b"], 1) or 1
+        params: Dict[str, Any] = {
             "operation": wf,
-            "axis": _extract_axis(low, "Z"),
-            "center": center,
-            "size": size,
-            "depth": abs(depth),
+            "side": side,
             "segments": segs,
+            "count": min(16, max(1, count)),
+            "bevel_after": "no bevel" not in low,
             "apply_cut": bool(re.search(r"\bapply\b", low)),
             "prefer_addon": True,
         }
+        center = _extract_vec3(clause, "at|center")
+        if center is not None:
+            params["center"] = center
+        size = _extract_vec3(clause, "size")
+        if size is not None:
+            params["size"] = size
+        depth = _first_float(low, [r"\bdepth\s+(-?\d+(?:\.\d+)?)"])
+        if depth is not None:
+            params["depth"] = abs(depth)
+        if re.search(r"\b(?:on|along|axis)\s+(?:the\s+)?[xyz]\b|\b[xyz]\s+axis\b", low):
+            params["axis"] = _extract_axis(low, "Z")
         if tgt:
             params["target"] = tgt
         return [{"action": "boxcutter_workflow", "params": params}]
@@ -268,6 +396,44 @@ def _compile_clause(clause: str, ctx: PlannerContext) -> List[Dict[str, Any]]:
         if tgt:
             params["target"] = tgt
         return [{"action": "hardops_workflow", "params": params}]
+
+    # 6.5 Multi-part detailed 3D assemblies (before plain primitive fallback)
+    is_non_build_verb = bool(
+        re.search(r"\b(?:armature|rig|skeleton|camera|lighting|lights?|turntable|render|unwrap|uv\s*map)\b", low)
+        and not re.search(r"\b(?:with|plus)\b", low)
+    )
+    matched_assembly = None if is_non_build_verb else next(
+        (preset for pat, preset in ASSEMBLY_KEYWORDS if re.search(pat, low)), None
+    )
+    if matched_assembly and not re.search(r"\bprimitive\b", low):
+        name_m = re.search(r"\b(?:named|called)\s+([A-Za-z][A-Za-z0-9_.\-]*)", clause, re.I)
+        obj_name = name_m.group(1) if name_m else matched_assembly.title().replace("_", "")
+        scale_val = _first_float(low, [r"\bscale\s+(\d+(?:\.\d+)?)", r"\bsize\s+(\d+(?:\.\d+)?)"], 1.0) or 1.0
+        loc = _extract_vec3(clause, "at|location") or [0.0, 0.0, 0.0]
+        ref = ctx.reference_image or {}
+        prim_color = list(ref.get("primary_color") or [0.22, 0.25, 0.29, 1.0])
+        acc_color = list(ref.get("accent_color") or [0.85, 0.14, 0.16, 1.0])
+        for cname, rgba in COLOR_RGB.items():
+            if re.search(rf"\b{cname}\b", low):
+                acc_color = list(rgba)
+                break
+        props_vec = list(ref.get("proportions") or [1.0, 1.0, 1.0])
+        ctx.last_created = f"{obj_name}_Hull" if matched_assembly in {"sci_fi_crate", "military_vehicle"} else obj_name
+        ctx.active_object = ctx.last_created
+        ctx.in_edit_mode = False
+        return [{
+            "action": "build_assembly",
+            "params": {
+                "preset": matched_assembly,
+                "name": obj_name,
+                "location": loc,
+                "scale": scale_val,
+                "proportions": props_vec,
+                "primary_color": prim_color,
+                "accent_color": acc_color,
+                "detail_level": "high",
+            },
+        }]
 
     # 7. Create primitives
     _adjs = "|".join(
@@ -547,13 +713,74 @@ def _compile_clause(clause: str, ctx: PlannerContext) -> List[Dict[str, Any]]:
         if any(k in p for k in ("location", "rotation_deg", "scale")):
             return [{"action": "transform_object", "params": p}]
 
-    # 13. UVs & Materials
+    # 13. UVs, Procedural PBR Materials, Lighting, Camera, Animation, Rigging & Render
     if re.search(r"\b(?:unwrap|uv\s*map|smart\s*uv|cube\s*project)\b", low):
         tgt = _infer_target(clause, ctx)
         p = {"method": "cube_project" if "cube" in low else "smart_project"}
         if tgt:
             p["target"] = tgt
         return [{"action": "unwrap_uvs", "params": p}]
+
+    if re.search(r"\b(?:lighting|lights?|illumination)\b|\bcyberpunk\b.*\blight", low):
+        style = "studio_3point"
+        if "cyberpunk" in low or ("red" in low and "blue" in low):
+            style = "cyberpunk_red_blue"
+        elif "rim" in low or "dramatic" in low:
+            style = "dramatic_rim"
+        elif "sun" in low or "daylight" in low:
+            style = "daylight_sun"
+        elif "moody" in low or "dark" in low:
+            style = "moody_dark"
+        return [{"action": "setup_lighting", "params": {"style": style, "intensity": _first_float(low, [r"\bintensity\s+(\d+(?:\.\d+)?)"], 1.0) or 1.0}}]
+
+    if re.search(r"\b(?:add|setup|frame|create)\s+(?:a\s+)?(?:hero|front|side|top|low\s+angle)?\s*camera\b|\bframe\s+(?:scene|shot|camera)\b", low):
+        view = "hero_3quarter"
+        for kw, v in (("front", "front"), ("side", "side"), ("top", "top"), ("low angle", "low_angle")):
+            if kw in low:
+                view = v
+                break
+        lens = _first_float(low, [r"\b(\d+(?:\.\d+)?)\s*mm\b", r"\blens\s+(\d+(?:\.\d+)?)"], 50.0) or 50.0
+        return [{"action": "setup_camera", "params": {"view": view, "lens_mm": lens}}]
+
+    if re.search(r"\b(?:turntable|spin\s+animation|360\s+animation)\b", low):
+        tgt = _infer_target(clause, ctx)
+        frames = _first_int(low, [r"\b(\d+)\s+frames?\b", r"\bend\s+(\d+)\b"], 120) or 120
+        fps = _first_int(low, [r"\b(\d+)\s*fps\b"], 24) or 24
+        p: Dict[str, Any] = {"frame_start": 1, "frame_end": max(12, frames), "fps": fps, "axis": _extract_axis(low, "Z")}
+        if tgt:
+            p["target"] = tgt
+        return [{"action": "animate_turntable", "params": p}]
+
+    if re.search(r"\b(?:armature|rig(?:\s+it)?|skeleton|add\s+bones?)\b", low):
+        tgt = _infer_target(clause, ctx)
+        preset = "turret_rig" if "turret" in low else ("mech_limb" if "limb" in low else ("single_bone" if "single" in low else "spine_chain"))
+        weights = "ENVELOPE" if "envelope" in low else ("NONE" if "no weight" in low else "AUTOMATIC")
+        p = {"preset": preset, "bind_weights": weights, "bones_count": _first_int(low, [r"\b(\d+)\s+bones?\b"], 3) or 3}
+        if tgt:
+            p["target"] = tgt
+        return [{"action": "create_armature", "params": p}]
+
+    if re.search(r"\brender\b", low):
+        out_dir = ctx.output_dir or Path("outputs")
+        out_file = str((out_dir / "_live_render.png").resolve())
+        engine = "CYCLES" if "cycles" in low else ("EEVEE" if "eevee" in low else "AUTO")
+        res = _first_int(low, [r"\b(512|768|1024|1080|1280)\b"], 768) or 768
+        return [{"action": "render_scene", "params": {"filepath": out_file, "engine": engine, "resolution": res}}]
+
+    matched_proc = next((preset for pat, preset in PROCEDURAL_MAT_PATTERNS if re.search(pat, low)), None)
+    if matched_proc and not re.search(r"\bcube|cylinder|sphere\b", low):
+        tgt = _infer_target(clause, ctx)
+        p: Dict[str, Any] = {
+            "preset": matched_proc,
+            "wear": 0.45 if "weathered" in low or "worn" in low else 0.25,
+            "selection_only": bool(re.search(r"\bselected\b|\bselection\b|\btop faces\b", low)),
+        }
+        matched_c = next((rgba for c, rgba in COLOR_RGB.items() if re.search(rf"\b{c}\b", low)), None)
+        if matched_c:
+            p["base_color"] = matched_c
+        if tgt:
+            p["target"] = tgt
+        return [{"action": "assign_procedural_material", "params": p}]
 
     matched_color = next(((c, rgba) for c, rgba in COLOR_RGB.items() if re.search(rf"\b{c}\b", low)), None)
     if matched_color or re.search(r"\b(?:material|paint|color|shade)\b", low):
@@ -569,6 +796,31 @@ def _compile_clause(clause: str, ctx: PlannerContext) -> List[Dict[str, Any]]:
             p["target"] = tgt
         return [{"action": "assign_quick_material", "params": p}]
 
+    # 14. Rich Creative Noun Fallback (e.g. "build a futuristic reactor core")
+    generic_build = re.search(r"\b(?:create|build|make|design|model|generate)\s+(?:a\s+|an\s+|the\s+)?(.{3,60})", low)
+    if generic_build:
+        label = re.sub(r"[^A-Za-z0-9_]+", "", generic_build.group(1).title())[:24] or "KitbashProp"
+        ref = ctx.reference_image or {}
+        props_vec = list(ref.get("proportions") or [1.0, 1.0, 1.0])
+        acc = list(ref.get("accent_color") or [0.85, 0.14, 0.16, 1.0])
+        for cname, rgba in COLOR_RGB.items():
+            if re.search(rf"\b{cname}\b", low):
+                acc = list(rgba)
+                break
+        ctx.last_created = label
+        ctx.active_object = label
+        return [{
+            "action": "build_assembly",
+            "params": {
+                "preset": "kitbash_prop",
+                "name": label,
+                "proportions": props_vec,
+                "primary_color": list(ref.get("primary_color") or [0.22, 0.25, 0.29, 1.0]),
+                "accent_color": acc,
+                "detail_level": "high",
+            },
+        }]
+
     return ops
 
 
@@ -579,10 +831,25 @@ def plan_deterministic(
     allowed_roots: Optional[Sequence[Path]] = None,
     confirm_destructive: bool = False,
 ) -> Dict[str, Any]:
-    """Deterministically compile multi-step natural language into validated Blender ops."""
+    """Deterministically compile multi-step natural language (and optional reference image) into Blender ops."""
     ctx = context or PlannerContext()
-    clauses = _split_clauses(prompt)
     raw_ops: List[Dict[str, Any]] = []
+    if ctx.reference_image and ctx.place_reference_plane:
+        raw_ops.append({
+            "action": "reference_image",
+            "params": {
+                "filepath": ctx.reference_image["filepath"],
+                "view": "FRONT",
+                "size": 3.0,
+                "opacity": 0.45,
+                "offset": [0.0, 1.8, 1.0],
+            },
+        })
+
+    clauses = _split_clauses(prompt) if prompt.strip() else []
+    if not clauses and ctx.reference_image:
+        clauses = ["build kitbash prop from reference image", "setup studio lighting", "add hero camera"]
+
     unrecognized: List[str] = []
     for clause in clauses:
         compiled = _compile_clause(clause, ctx)
@@ -593,8 +860,8 @@ def plan_deterministic(
 
     if not raw_ops:
         raise ValueError(
-            "Could not parse Blender operations from prompt. Try concrete modeling, "
-            "modifier, edit-mode, Hard Ops, Boxcutter, UV, or material instructions."
+            "Could not parse Blender operations from prompt. Try describing an asset, "
+            "reference image build, modifier, Hard Ops, Boxcutter, material, lighting, camera, or animation."
         )
 
     validated = validate_batch(raw_ops, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive)
@@ -602,6 +869,7 @@ def plan_deterministic(
         "schema_version": "redai.blender_ops.v1",
         "planner": "deterministic",
         "prompt": prompt,
+        "reference_image": ctx.reference_image,
         "operations": [{"action": o["action"], "params": o["params"]} for o in validated],
         "destructive_actions": [o["action"] for o in validated if o["destructive"]],
         "unrecognized_clauses": unrecognized,
@@ -629,33 +897,81 @@ def _extract_json_array(text: str) -> List[Dict[str, Any]]:
     return parsed
 
 
-def _query_ollama(
+def _encode_image_b64(path_str: str) -> str:
+    return base64.b64encode(Path(path_str).read_bytes()).decode("ascii")
+
+
+def _query_llm(
     prompt: str,
     ctx: PlannerContext,
     model: str,
     url: str,
-    timeout: float = 30.0,
+    api_key: Optional[str] = None,
+    timeout: float = 45.0,
 ) -> List[Dict[str, Any]]:
+    """Query either Ollama (/api/chat) or OpenAI-compatible (/v1/chat/completions) LLM/VLM."""
+    ref_summary = (
+        f"Reference image analyzed: {ctx.reference_image['width']}x{ctx.reference_image['height']} "
+        f"(orientation={ctx.reference_image['orientation']}, proportions={ctx.reference_image['proportions']}, "
+        f"primary_color={ctx.reference_image['primary_color']}, accent_color={ctx.reference_image['accent_color']})."
+        if ctx.reference_image else "No reference image attached."
+    )
     system_prompt = (
-        "You are RED AI's Blender 5.1 Assistant. Convert the user's 3D instruction into a concise JSON array "
-        "of allowlisted Blender actions.\n\n"
+        "You are RED AI's senior Blender 5.1 hard-surface artist, Hard Ops/Boxcutter specialist, lookdev & animation planner. "
+        "Convert the user's request (and any attached reference image) into a rich multi-step JSON array of allowlisted Blender actions.\n"
+        "Prefer `build_assembly` or compound multi-step edit/modifier/Hard Ops/Boxcutter/procedural material/lighting steps instead of bare primitives.\n\n"
         f"{describe_schema_for_prompt()}\n\n"
         f"Current live context: active_object={ctx.active_object!r}, "
         f"scene_objects={ctx.scene_objects[:25]!r}, "
         f"hops_available={ctx.hops_available}, boxcutter_available={ctx.boxcutter_available}.\n"
-        "Respond with ONLY the JSON array and nothing else."
+        f"{ref_summary}\n"
+        "Respond with ONLY a valid JSON array."
     )
+
+    clean_url = url.rstrip("/")
+    is_openai_api = clean_url.endswith("/v1") or "/v1/" in clean_url or bool(api_key)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    if is_openai_api:
+        endpoint = clean_url if clean_url.endswith("/chat/completions") else (
+            clean_url + ("/chat/completions" if clean_url.endswith("/v1") else "/v1/chat/completions")
+        )
+        user_content: Any = prompt
+        if ctx.reference_image:
+            ext = Path(ctx.reference_image["filepath"]).suffix.lower().lstrip(".") or "png"
+            b64 = _encode_image_b64(ctx.reference_image["filepath"])
+            user_content = [
+                {"type": "text", "text": prompt or "Model this reference image as a multi-part Blender assembly with procedural materials and lighting."},
+                {"type": "image_url", "image_url": {"url": f"data:image/{ext};base64,{b64}"}},
+            ]
+        body = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.15,
+        }).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = data["choices"][0]["message"]["content"]
+        return _extract_json_array(content)
+
+    # Default: Ollama native /api/chat (supports multimodal `images` list cleanly)
+    user_msg: Dict[str, Any] = {"role": "user", "content": prompt or "Build from the attached reference image."}
+    if ctx.reference_image:
+        user_msg["images"] = [_encode_image_b64(ctx.reference_image["filepath"])]
     body = json.dumps({
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt},
-        ],
+        "messages": [{"role": "system", "content": system_prompt}, user_msg],
         "stream": False,
-        "options": {"temperature": 0.1},
+        "options": {"temperature": 0.15},
     }).encode("utf-8")
-    endpoint = url.rstrip("/") + "/api/chat"
-    req = urllib.request.Request(endpoint, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    endpoint = clean_url + "/api/chat"
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     content = data.get("message", {}).get("content", "")
@@ -666,24 +982,34 @@ def plan_instructions(
     prompt: str,
     context: Optional[PlannerContext] = None,
     *,
+    image_path: Optional[Path | str] = None,
+    place_reference_plane: bool = True,
     ollama_model: Optional[str] = None,
     ollama_url: Optional[str] = None,
+    llm_api_key: Optional[str] = None,
     allowed_roots: Optional[Sequence[Path]] = None,
     confirm_destructive: bool = False,
 ) -> Dict[str, Any]:
-    """Plan Blender instructions via optional local Ollama LLM with safe deterministic fallback."""
+    """Plan Blender instructions via optional Ollama/OpenAI-compatible LLM/VLM with smart deterministic fallback."""
     ctx = context or PlannerContext()
-    model = (ollama_model or os.environ.get("RED_AI_OLLAMA_MODEL") or "").strip()
-    url = (ollama_url or os.environ.get("RED_AI_OLLAMA_URL") or "http://127.0.0.1:11434").strip()
+    ctx.place_reference_plane = place_reference_plane
+    if image_path:
+        ctx.reference_image = inspect_reference_image(image_path)
+
+    model = (ollama_model or os.environ.get("RED_AI_LLM_MODEL") or os.environ.get("RED_AI_OLLAMA_MODEL") or "").strip()
+    url = (ollama_url or os.environ.get("RED_AI_LLM_URL") or os.environ.get("RED_AI_OLLAMA_URL") or "http://127.0.0.1:11434").strip()
+    api_key = (llm_api_key or os.environ.get("RED_AI_LLM_API_KEY") or "").strip() or None
 
     if model:
         try:
-            llm_ops = _query_ollama(prompt, ctx, model=model, url=url)
+            llm_ops = _query_llm(prompt, ctx, model=model, url=url, api_key=api_key)
             validated = validate_batch(llm_ops, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive)
+            provider = "llm" if ("/v1" in url or api_key) else "ollama"
             return {
                 "schema_version": "redai.blender_ops.v1",
-                "planner": f"ollama:{model}",
+                "planner": f"{provider}:{model}",
                 "prompt": prompt,
+                "reference_image": ctx.reference_image,
                 "operations": [{"action": o["action"], "params": o["params"]} for o in validated],
                 "destructive_actions": [o["action"] for o in validated if o["destructive"]],
                 "unrecognized_clauses": [],
@@ -698,6 +1024,7 @@ def plan_instructions(
                 prompt, ctx, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive
             )
             plan["planner"] = "deterministic_fallback"
+            plan["llm_fallback_reason"] = str(exc)
             plan["ollama_fallback_reason"] = str(exc)
             return plan
 
