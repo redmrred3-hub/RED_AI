@@ -16,11 +16,18 @@ function message(text='',loading=false){
   $('message').hidden=!text;$('message').textContent=text;$('message').classList.toggle('busy',loading);
 }
 function route(){
-  const edit=mode==='edit',image=mode==='image';
+  const edit=mode==='edit',image=mode==='image',live=mode==='live';
   $('reuseRow').hidden=!edit;
-  $('fileRow').hidden=mode==='text'||(edit&&$('reuse').checked);
+  $('fileRow').hidden=mode==='text'||live||(edit&&$('reuse').checked);
   $('input').accept=edit?'.glb':'.png,.jpg,.jpeg';
   $('examples').hidden=mode!=='text';
+  $('liveExamples').hidden=!live;
+  $('engineRows').hidden=live;
+  $('livePanel').hidden=!live;
+  $('mixerDetails').hidden=live;
+  $('buildDetails').hidden=live;
+  $('actionBar').hidden=live;
+  if(live){refreshLive();return;}
   $('route').options[0].textContent=edit?'Blender · GLB edit':image?'Blender · Image relief':'Blender · Procedural';
   const ai=info?.ai&&!edit&&(image||info.text_model);
   $('route').options[1].disabled=!ai;
@@ -38,11 +45,53 @@ $('tabs').onclick=e=>{
   const previous=mode;
   mode=e.target.dataset.mode;
   if(mode==='edit'&&previous!=='edit')$('prompt').value='';
+  if(mode==='live'&&previous!=='live')$('prompt').value='Create a cube named Chassis, hard ops sharpen width 0.02, cut a box with boxcutter';
   if(mode==='text'&&!$('prompt').value)$('prompt').value='A red robot waving';
   for(const b of $('tabs').children)b.classList.toggle('on',b===e.target);
   $('input').value='';$('reuse').checked=mode==='edit'&&!!current;route();
 };
 $('examples').onclick=e=>{if(e.target.tagName==='BUTTON')$('prompt').value='A red '+e.target.textContent.toLowerCase()};
+$('liveExamples').onclick=e=>{
+  if(e.target.tagName!=='BUTTON')return;
+  const presets={
+    'Cube + HOps Bevel':'Create a cube named Chassis, hard ops sharpen width 0.02, steel metallic material',
+    'Boxcutter Hole':'Boxcutter circle cut on center 0 0 0.5 size 0.7 0.7 1.4',
+    'Inset + Extrude Top':'Select top faces, inset 0.12, extrude 0.4',
+    'Mirror + Smooth':'Hard ops mirror on X, smooth shade'
+  };
+  $('prompt').value=presets[e.target.textContent]||e.target.textContent;
+};
+async function refreshLive(){
+  try{
+    const s=await api('live/status');
+    $('liveState').textContent=s.connected?`Live: Blender ${s.ping?.blender_version||''}`:'Live Bridge: Offline';
+    $('liveState').classList.toggle('ok',!!s.connected);
+    const hops=s.ping?.hops_available?'HOps✓':'HOps—', bc=s.ping?.boxcutter_available?'BC✓':'BC—';
+    $('liveAddons').textContent=`${hops} · ${bc}`;
+    $('liveAddons').classList.toggle('ok',!!(s.ping?.hops_available||s.ping?.boxcutter_available));
+    return s;
+  }catch{return null}
+}
+$('liveLaunch').onclick=async()=>{
+  try{message('Launching Blender 5.1 with Live Bridge…',true);const r=await api('live/launch',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});message(r.status==='already_running'?'Connected to Blender 5.1 Live Bridge.':'Blender launched — wait a moment then click Sync Viewport.');await refreshLive();}
+  catch(e){message(e.message)}
+};
+$('livePlan').onclick=async()=>{
+  try{const p=await api('live/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('prompt').value,ollama_model:$('ollamaModel').value,confirm_destructive:$('confirmDestructive').checked})});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(p.operations,null,2);message(`Planned ${p.operations.length} Blender step(s) via ${p.planner}.`);}
+  catch(e){message(e.message)}
+};
+$('liveRun').onclick=async()=>{
+  try{message('Executing in Live Blender…',true);const r=await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('prompt').value,ollama_model:$('ollamaModel').value,confirm_destructive:$('confirmDestructive').checked,fallback_headless:true})});$('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(r.execution.results||r.execution,null,2);message(`Executed via ${r.mode}.`);await refreshLive();}
+  catch(e){message(e.message)}
+};
+$('liveUndo').onclick=async()=>{
+  try{await api('live/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operations:[{action:'undo_step',params:{steps:1}}]})});message('Undid last Blender operation.');await refreshLive();}
+  catch(e){message(e.message)}
+};
+$('liveRefresh').onclick=async()=>{
+  try{message('Syncing 3D viewport from Blender…',true);const r=await api('live/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});$('title').textContent='Live Blender Scene';$('stats').textContent=r.scene.mesh_totals.triangles.toLocaleString()+' tris · '+r.scene.object_counts.MESH+' meshes';if(viewer)await viewer.load(r.url);message();await refreshLive();}
+  catch(e){message(e.message)}
+};
 $('route').onchange=$('reuse').onchange=route;
 function link(name,id,label){
   const a=document.createElement('a');a.href='/files/'+id+'/'+name;a.download=name;a.textContent=label;

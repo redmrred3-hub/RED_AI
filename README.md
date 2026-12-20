@@ -147,6 +147,21 @@ The probe reports Blender's version, discovered add-ons, enabled states and regi
 operators under `hops`, `boxcutter` and `bc`. It does not enable add-ons, invoke their
 operators, load a project or render. A listed operator may still need a specific UI context.
 
+## Live Blender 5.1 control (Hard Ops & Boxcutter)
+
+Launch Blender with user preferences preserved (so **Hard Ops** and **Boxcutter** load)
+and connect RED AI over loopback `127.0.0.1:9876`, or install [blender_live.py](redai/blender_live.py)
+as a Blender add-on (**View3D → Sidebar → RED AI**):
+
+```powershell
+python -m redai live --blender "C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"
+python -m redai do "Create a steel cube named Chassis, hard ops sharpen width 0.02, boxcutter cut on z" --execute
+```
+
+- Uses an allowlisted action schema (`blender_schema.py`) and pushes Blender undo steps automatically.
+- Supports live **Hard Ops** (`hops`) / **Boxcutter** (`bc`) operators when available, with non-destructive native Boolean/Bevel/WeightedNormal fallbacks when an add-on or interactive context is unavailable.
+- Optional local Ollama planning can be enabled with `--ollama <model>` (or in the **Live Blender** Studio tab) and falls back automatically to the built-in multi-step planner.
+
 ## Inspect a saved scene
 
 ```powershell

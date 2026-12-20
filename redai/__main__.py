@@ -24,11 +24,37 @@ def find_blender(explicit=None):
         local = Path(json.loads(settings.read_text(encoding="utf8")).get("blender", ""))
         if local.is_absolute() and local.is_file():
             return local
-    for root in (os.environ.get("ProgramFiles"), r"D:\Program Files"):
+    for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), r"D:\Program Files", os.environ.get("LOCALAPPDATA")):
         if root:
-            path = Path(root) / "Blender Foundation" / "Blender 5.1" / "blender.exe"
-            if path.is_file():
-                return path
+            for rel in (
+                Path("Blender Foundation") / "Blender 5.1" / "blender.exe",
+                Path("Blender Foundation") / "Blender 5.0" / "blender.exe",
+                Path("Programs") / "Blender Foundation" / "Blender 5.1" / "blender.exe",
+                Path("Steam") / "steamapps" / "common" / "Blender" / "blender.exe",
+            ):
+                path = Path(root) / rel
+                if path.is_file():
+                    return path
+    if os.name == "nt":
+        try:
+            import shlex
+            import winreg
+
+            for hive, subkey in (
+                (winreg.HKEY_CLASSES_ROOT, r"Applications\blender.exe\shell\open\command"),
+                (winreg.HKEY_CURRENT_USER, r"Software\Classes\Applications\blender.exe\shell\open\command"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Applications\blender.exe\shell\open\command"),
+            ):
+                try:
+                    with winreg.OpenKey(hive, subkey) as key:
+                        cmd_str, _ = winreg.QueryValueEx(key, "")
+                    candidate = Path(shlex.split(cmd_str, posix=False)[0].strip('"'))
+                    if candidate.is_file():
+                        return candidate
+                except OSError:
+                    continue
+        except ImportError:
+            pass
     return None
 
 
@@ -104,7 +130,16 @@ def main(argv=None):
     repair.add_argument("--output", type=Path, help="New file beside the original. Omit for a preview.")
     repair.add_argument("--remove-wires", action="store_true", help="Also remove edges without faces")
     repair.add_argument("--remove-zero-area", action="store_true", help="Also remove zero-area faces")
-    for command in (doctor, scene, repair):
+    live = commands.add_parser("live", help="Launch Blender with user add-ons (Hard Ops/Boxcutter) and Live Bridge")
+    live.add_argument("--port", type=int, default=9876)
+    live.add_argument("--background", action="store_true")
+    do_cmd = commands.add_parser("do", help="Plan and optionally execute natural-language Blender instructions")
+    do_cmd.add_argument("prompt", help="Natural-language Blender/Hard Ops/Boxcutter instruction")
+    do_cmd.add_argument("--execute", action="store_true", help="Run the planned actions on live/headless Blender")
+    do_cmd.add_argument("--port", type=int, default=9876)
+    do_cmd.add_argument("--ollama", help="Optional local Ollama model tag (e.g. qwen2.5-coder:7b)")
+    do_cmd.add_argument("--confirm-destructive", action="store_true", help="Allow delete_object or clear_scene")
+    for command in (doctor, scene, repair, live, do_cmd):
         command.add_argument("--blender", help="Path to the Blender executable")
     args = parser.parse_args(argv)
     if args.command in {"create", "inputs", "studio"}:
@@ -112,6 +147,56 @@ def main(argv=None):
             return execute(args, find_blender(getattr(args, "blender", None)))
         except (OSError, ValueError, RuntimeError, ImportError, subprocess.TimeoutExpired) as exc:
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 1
+    if args.command == "live":
+        blender = find_blender(args.blender)
+        if not blender:
+            print(json.dumps({"error": "Blender not found. Pass --blender with the full executable path."}, indent=2))
+            return 1
+        from .blender_live import LiveBlenderClient, launch_live_blender
+
+        client = LiveBlenderClient(port=args.port)
+        if client.is_connected():
+            print(json.dumps({"status": "already_running", "ping": client.ping()}, indent=2))
+            return 0
+        proc = launch_live_blender(blender, port=args.port, background=args.background)
+        print(json.dumps({"status": "launched", "pid": proc.pid, "port": args.port, "blender": str(blender)}, indent=2))
+        return 0
+    if args.command == "do":
+        from .blender_live import LiveBlenderClient, execute_headless_batch
+        from .blender_planner import PlannerContext, plan_instructions
+
+        client = LiveBlenderClient(port=args.port)
+        ctx = PlannerContext()
+        connected = client.is_connected()
+        if connected:
+            try:
+                ctx = PlannerContext.from_live_ping(client.ping(), client.inspect_scene(audit=False))
+            except Exception:
+                pass
+        try:
+            plan_res = plan_instructions(
+                args.prompt, ctx, ollama_model=args.ollama, confirm_destructive=args.confirm_destructive
+            )
+            out: dict = {"plan": plan_res}
+            if args.execute:
+                if connected:
+                    out["execution"] = client.send(
+                        plan_res["operations"], confirm_destructive=args.confirm_destructive
+                    )
+                    out["mode"] = "live"
+                else:
+                    blender = find_blender(args.blender)
+                    if not blender:
+                        raise RuntimeError("Live Blender Bridge offline and no local Blender executable found.")
+                    out["execution"] = execute_headless_batch(
+                        blender, plan_res["operations"], confirm_destructive=args.confirm_destructive
+                    )
+                    out["mode"] = "headless_fallback"
+            print(json.dumps(out, indent=2))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
             return 1
     source = args.file.expanduser().resolve() if args.command != "doctor" else None
     blender = find_blender(args.blender)

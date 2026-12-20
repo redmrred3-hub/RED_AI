@@ -26,27 +26,38 @@
 <form id="controls">
 <section class="primary">
 <h1>New asset</h1>
-<div class="tabs" id="tabs"><button type="button" data-mode="text" class="on">Text</button><button type="button" data-mode="image">Image</button><button type="button" data-mode="edit">Edit 3D</button></div>
+<div class="tabs" id="tabs"><button type="button" data-mode="text" class="on">Text</button><button type="button" data-mode="image">Image</button><button type="button" data-mode="edit">Edit 3D</button><button type="button" data-mode="live">Live Blender</button></div>
 <label id="fileRow" hidden><span>Source</span><input id="input" type="file" accept=".png,.jpg,.jpeg"></label>
 <label id="reuseRow" hidden class="check"><input type="checkbox" id="reuse"> Use current preview</label>
 <label><span>Prompt</span><textarea id="prompt" maxlength="500" rows="3" placeholder="Describe an asset…">A red robot waving</textarea></label>
 <div id="examples"><button type="button">Robot</button><button type="button">Drone</button><button type="button">Chair</button><button type="button">Crate</button></div>
+<div id="liveExamples" hidden><button type="button">Cube + HOps Bevel</button><button type="button">Boxcutter Hole</button><button type="button">Inset + Extrude Top</button><button type="button">Mirror + Smooth</button></div>
+<div id="engineRows">
 <label><span>Engine</span><select id="route"><option value="cpu">Blender · Procedural</option><option value="ai" disabled>Hunyuan3D 2.1 · Offline</option></select></label>
 <p id="hint"></p>
 <div class="pair"><label><span>Scale</span><input id="scale" type="number" min=".05" max="10" step=".05" value="1"></label><label><span>Turn (°)</span><input id="turn" type="number" min="-360" max="360" value="0"></label></div>
 <label hidden id="stepsRow"><span>Inference steps</span><input type="number" min="1" max="50" value="20" id="steps"></label>
+</div>
+<div id="livePanel" hidden>
+<div class="liveBar"><span id="liveState" class="pill">Live Bridge: Offline</span><span id="liveAddons" class="pill">HOps / BC: Unknown</span></div>
+<div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync Viewport</button><button type="button" id="liveUndo">Undo</button></div>
+<label><span>Optional local Ollama model</span><input id="ollamaModel" type="text" placeholder="Leave blank for instant built-in planner"></label>
+<label class="check"><input type="checkbox" id="confirmDestructive"> Allow delete / clear_scene</label>
+<div class="liveActions"><button type="button" id="livePlan">Preview Plan</button><button type="button" id="liveRun" class="accentBtn">Run in Blender</button></div>
+<pre id="livePlanOut" hidden></pre>
+</div>
 </section>
-<details><summary>Quixel Mixer</summary>
+<details id="mixerDetails"><summary>Quixel Mixer</summary>
 <label><span>Material library</span><select id="pack"><option value="">Keep asset materials</option></select></label>
 <label><span>Apply exported PBR maps</span><input type="file" id="maps" accept=".png,.jpg,.jpeg" multiple></label>
 <p>Use Color, NormalGL or NormalDX, Roughness, AO, Metallic and Displacement maps. This replaces all surface materials.</p></details>
-<details><summary>Build options</summary>
+<details id="buildDetails"><summary>Build options</summary>
 <label class="check"><input type="checkbox" id="unwrap"> Repack UVs</label>
 <label class="check"><input type="checkbox" id="bake"> Bake AO and repack UVs</label>
 <label class="check"><input type="checkbox" id="render" checked> Render PNG on CPU</label>
 <label class="check"><input type="checkbox" id="animate"> Animate robot wave</label>
 </details>
-<div class="action"><button id="generate" type="submit"><svg><use href="#spark"/></svg><span>Generate asset</span></button></div>
+<div class="action" id="actionBar"><button id="generate" type="submit"><svg><use href="#spark"/></svg><span>Generate asset</span></button></div>
 </form>
 <section class="stage">
 <div id="viewport" aria-label="Interactive 3D model"><img hidden id="fallback" alt="Blender render"></div>
