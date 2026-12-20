@@ -40,13 +40,19 @@
 </div>
 <div id="livePanel" hidden>
 <div class="liveBar"><span id="liveState" class="pill">Live Bridge: Offline</span><span id="liveAddons" class="pill">HOps / BC: Unknown</span></div>
-<div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync 3D</button><button type="button" id="liveRender">Render PNG</button><button type="button" id="liveUndo">Undo</button></div>
+<div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync 3D</button><button type="button" id="liveCaptureBtn">Snapshot</button><button type="button" id="liveRender">Render PNG</button><button type="button" id="liveUndo">Undo</button></div>
 <label><span>Reference image (optional · colors, proportions &amp; viewport plane)</span><input id="liveRefImage" type="file" accept=".png,.jpg,.jpeg"></label>
 <label class="check"><input type="checkbox" id="liveRefPlane" checked> Show reference in Blender Front view</label>
 <div class="subDetails">
 <label style="margin-top:0"><span>Import Kaggle .glb / 3D model into Live Blender</span><input id="liveImportFile" type="file" accept=".glb,.gltf,.obj,.fbx"></label>
 <div class="liveActions"><button type="button" id="liveImportBtn">Import File to Blender</button><button type="button" id="liveSendCurrent" disabled>Send Current Preview</button></div>
 <label class="check"><input type="checkbox" id="liveClearFirst"> Clear Blender scene before importing</label>
+</div>
+<div class="subDetails">
+<div class="visionHead"><span>Viewport Vision Loop (Observe → Critique → Act)</span><span id="visionBadge" class="pill">Idle</span></div>
+<div class="pair" style="margin-top:8px"><label style="margin-top:0"><span>Max steps</span><select id="visionSteps"><option value="2">2 steps</option><option value="3" selected>3 steps</option><option value="5">5 steps</option></select></label><label style="margin-top:0"><span>Viewport angle</span><select id="visionView"><option value="HERO" selected>Hero 3/4</option><option value="ACTIVE">Active Camera / View</option><option value="FRONT">Front</option><option value="SIDE">Side</option></select></label></div>
+<div class="liveActions"><button type="button" id="liveVisionStart" class="accentBtn">Start Vision Loop</button><button type="button" id="liveVisionStop" disabled>Stop</button></div>
+<div id="visionFeed" hidden></div>
 </div>
 <details class="subDetails"><summary>External AI / Vision LLM (Optional)</summary>
 <label><span>Endpoint URL</span><input id="llmUrl" type="text" placeholder="http://127.0.0.1:11434 (Ollama) or https://.../v1"></label>

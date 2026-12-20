@@ -64,6 +64,7 @@ ALLOWED_ACTIONS = frozenset({
     "setup_lighting",
     "setup_camera",
     "render_scene",
+    "capture_viewport",
     "setup_timeline",
     "keyframe_transform",
     "animate_turntable",
@@ -91,6 +92,7 @@ LIGHTING_STYLES = frozenset({
     "studio_3point", "dramatic_rim", "cyberpunk_red_blue", "daylight_sun", "moody_dark",
 })
 CAMERA_VIEWS = frozenset({"hero_3quarter", "front", "side", "top", "low_angle"})
+CAPTURE_VIEWS = frozenset({"ACTIVE", "HERO", "FRONT", "SIDE", "TOP"})
 RENDER_ENGINES = frozenset({"AUTO", "EEVEE", "CYCLES"})
 KEYFRAME_INTERP = frozenset({"BEZIER", "LINEAR", "CONSTANT"})
 ARMATURE_PRESETS = frozenset({"single_bone", "spine_chain", "mech_limb", "turret_rig"})
@@ -605,6 +607,14 @@ def _validate_params(
         p["resolution"] = _int_val(raw.get("resolution", 768), "resolution", 128, 2048)
         p["samples"] = _int_val(raw.get("samples", 16), "samples", 1, 256)
         return p
+    if action == "capture_viewport":
+        p["filepath"] = _safe_path(
+            raw.get("filepath"), "filepath", allowed_roots=allowed_roots,
+            must_exist=False, allowed_exts={".png", ".jpg", ".jpeg"},
+        )
+        p["resolution"] = _int_val(raw.get("resolution", 512), "resolution", 128, 1024)
+        p["view"] = _enum_val(raw.get("view", "HERO"), "view", CAPTURE_VIEWS, upper=True)
+        return p
     if action == "setup_timeline":
         p["frame_start"] = _int_val(raw.get("frame_start", 1), "frame_start", 0, 100000)
         p["frame_end"] = _int_val(raw.get("frame_end", 120), "frame_end", 1, 100000)
@@ -772,6 +782,7 @@ def describe_schema_for_prompt() -> str:
         "- setup_lighting: {style: studio_3point|dramatic_rim|cyberpunk_red_blue|daylight_sun|moody_dark, target, intensity, world_strength}\n"
         "- setup_camera: {target, view: hero_3quarter|front|side|top|low_angle, lens_mm, distance_scale}\n"
         "- render_scene: {filepath, engine: AUTO|EEVEE|CYCLES, resolution, samples}\n"
+        "- capture_viewport: {filepath, resolution, view: ACTIVE|HERO|FRONT|SIDE|TOP}\n"
         "- setup_timeline: {frame_start, frame_end, fps, current_frame}\n"
         "- keyframe_transform: {target, frame, location:[x,y,z], rotation_deg:[x,y,z], scale:[x,y,z], interpolation: BEZIER|LINEAR|CONSTANT}\n"
         "- animate_turntable: {target, frame_start, frame_end, fps, axis: X|Y|Z, revolutions}\n"

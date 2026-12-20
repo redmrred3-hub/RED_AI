@@ -142,7 +142,16 @@ def main(argv=None):
     do_cmd.add_argument("--ollama", "--llm-model", dest="ollama", help="Optional Ollama or OpenAI-compatible LLM/VLM model tag")
     do_cmd.add_argument("--llm-url", help="Optional Ollama (http://127.0.0.1:11434) or OpenAI/Kaggle /v1 URL")
     do_cmd.add_argument("--confirm-destructive", action="store_true", help="Allow delete_object or clear_scene")
-    for command in (doctor, scene, repair, live, do_cmd):
+    vis_cmd = commands.add_parser("vision", help="Run Observe -> Critique -> Act Blender Viewport Vision Loop")
+    vis_cmd.add_argument("prompt", nargs="?", default="", help="Goal instruction for the visual Blender loop")
+    vis_cmd.add_argument("--port", type=int, default=9876)
+    vis_cmd.add_argument("--steps", type=int, default=3, help="Max observe-act iterations (1-8)")
+    vis_cmd.add_argument("--view", default="HERO", choices=("ACTIVE", "HERO", "FRONT", "SIDE", "TOP"))
+    vis_cmd.add_argument("--image", type=Path, help="Optional reference image (PNG/JPG)")
+    vis_cmd.add_argument("--ollama", "--llm-model", dest="ollama", help="Vision LLM model tag")
+    vis_cmd.add_argument("--llm-url", help="Ollama or OpenAI-compatible Vision URL")
+    vis_cmd.add_argument("--confirm-destructive", action="store_true", help="Allow delete_object or clear_scene")
+    for command in (doctor, scene, repair, live, do_cmd, vis_cmd):
         command.add_argument("--blender", help="Path to the Blender executable")
     args = parser.parse_args(argv)
     if args.command in {"create", "inputs", "studio"}:
@@ -206,6 +215,59 @@ def main(argv=None):
         except Exception as exc:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
             return 1
+    if args.command == "vision":
+        from tempfile import TemporaryDirectory
+        from .blender_live import LiveBlenderClient, execute_headless_batch
+        from .blender_planner import PlannerContext, run_vision_loop
+
+        client = LiveBlenderClient(port=args.port)
+        connected = client.is_connected()
+        blender = find_blender(args.blender)
+        if not connected and not blender:
+            print(json.dumps({"error": "Live Blender Bridge offline and no local Blender executable found."}, indent=2), file=sys.stderr)
+            return 1
+        with TemporaryDirectory(prefix="redai-vision-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+
+            def cap_fn(tag):
+                fp = tmp_root / f"{tag}.png"
+                op = [{"action": "capture_viewport", "params": {"filepath": str(fp), "resolution": 512, "view": args.view}}]
+                if connected:
+                    client.send(op)
+                else:
+                    execute_headless_batch(blender, op, allowed_roots=[tmp_root])
+                return fp
+
+            def exec_fn(ops, conf):
+                if connected:
+                    return client.send(ops, confirm_destructive=conf)
+                return execute_headless_batch(blender, ops, confirm_destructive=conf, allowed_roots=[tmp_root])
+
+            def ctx_fn():
+                if connected:
+                    try:
+                        return PlannerContext.from_live_ping(client.ping(), client.inspect_scene(audit=False))
+                    except Exception:
+                        pass
+                return PlannerContext()
+
+            try:
+                res = run_vision_loop(
+                    args.prompt,
+                    cap_fn,
+                    exec_fn,
+                    context_fn=ctx_fn,
+                    image_path=args.image,
+                    ollama_model=args.ollama,
+                    ollama_url=args.llm_url,
+                    max_iterations=args.steps,
+                    confirm_destructive=args.confirm_destructive,
+                )
+                print(json.dumps(res, indent=2))
+                return 0
+            except Exception as exc:
+                print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
+                return 1
     source = args.file.expanduser().resolve() if args.command != "doctor" else None
     blender = find_blender(args.blender)
     report = {"python": platform.python_version(), "system": platform.system(),

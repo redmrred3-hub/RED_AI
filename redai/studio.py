@@ -8,12 +8,13 @@ import os
 from pathlib import Path
 import re
 import shutil
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlsplit
+import uuid
 
 from .blender_live import LiveBlenderClient, execute_headless_batch, launch_live_blender
-from .blender_planner import PlannerContext, plan_instructions
+from .blender_planner import PlannerContext, plan_instructions, run_vision_loop
 from .engine import build, new_folder, PRODUCTS
 from .resources import maps_in
 from .shape import availability, check_glb
@@ -47,6 +48,11 @@ class Studio:
         self.root.mkdir(exist_ok=True,parents=True)
         self.blender, self.model = blender, model
         self.busy = Lock()
+        self.vision_lock = Lock()
+        self.vision_jobs = {}
+        self.active_vision_id = None
+        self.vision_dir = (self.root / "_live_vision").resolve()
+        self.vision_dir.mkdir(exist_ok=True)
         self.live_port = int(os.environ.get("RED_AI_BLENDER_PORT", "9876"))
         self.live_client = LiveBlenderClient(port=self.live_port, allowed_roots=[self.root])
         self.packs = {f"{i+1} / {name}": maps for i,lib in enumerate(libraries)
@@ -201,6 +207,168 @@ class Studio:
         res = self.live_client.send(ops, confirm_destructive=confirm)
         return {"mode": "live", "import": res["result"], "live": self.live_status()}
 
+    def live_capture(self, data):
+        if not self.live_client.is_connected():
+            raise RuntimeError("Launch Live Blender 5.1 first to capture its viewport.")
+        self.vision_dir.mkdir(exist_ok=True)
+        fname = f"snap_{int(time.time() * 1000)}.png"
+        out_path = (self.vision_dir / fname).resolve()
+        view = str(data.get("view", "HERO")).upper()
+        resolution = max(256, min(1024, int(data.get("resolution", 512))))
+        res = self.live_client.send([{
+            "action": "capture_viewport",
+            "params": {"filepath": str(out_path), "resolution": resolution, "view": view},
+        }])
+        return {"url": f"/live-vision/{fname}?t={int(time.time() * 1000)}", "capture": res["result"]}
+
+    def _serialize_vision_state(self, state):
+        out = {
+            "id": state["id"],
+            "status": state["status"],
+            "step": state["step"],
+            "max_iterations": state["max_iterations"],
+            "planner": state["planner"],
+            "fallback_reason": state.get("fallback_reason"),
+            "error": state.get("error"),
+            "latest_viewport_url": None,
+            "iterations": [],
+        }
+        if state.get("latest_viewport"):
+            out["latest_viewport_url"] = "/live-vision/" + Path(state["latest_viewport"]).name
+        for it in state.get("iterations", []):
+            vp_name = Path(it["viewport"]).name if it.get("viewport") else None
+            out["iterations"].append({
+                "step": it["step"],
+                "critique": it.get("critique", ""),
+                "done": bool(it.get("done", False)),
+                "operations": it.get("operations", []),
+                "viewport_url": f"/live-vision/{vp_name}" if vp_name else None,
+            })
+        return out
+
+    def live_vision_start(self, data):
+        prompt = str(data.get("prompt", "")).strip()
+        ref_path = self._save_live_reference(data)
+        if not prompt and not ref_path:
+            raise ValueError("Enter an instruction or upload a reference image first.")
+        if not self.live_client.is_connected() and not (data.get("fallback_headless") and self.blender):
+            raise RuntimeError("Launch Live Blender 5.1 first before starting the Vision Loop.")
+
+        loop_id = uuid.uuid4().hex[:16]
+        max_steps = max(1, min(8, int(data.get("max_iterations", 3))))
+        view = str(data.get("view", "HERO")).upper()
+        resolution = max(256, min(1024, int(data.get("resolution", 512))))
+        model = str(data.get("ollama_model", "")).strip() or None
+        url = str(data.get("llm_url", "")).strip() or None
+        api_key = str(data.get("llm_api_key", "")).strip() or None
+        confirm = bool(data.get("confirm_destructive", False))
+        place_plane = bool(data.get("place_reference_plane", True))
+        stop_event = Event()
+
+        with self.vision_lock:
+            if self.active_vision_id and self.vision_jobs.get(self.active_vision_id, {}).get("state", {}).get("status") == "running":
+                raise ValueError("A Vision Loop is already running. Click Stop first.")
+            state = {
+                "id": loop_id,
+                "status": "running",
+                "step": 0,
+                "max_iterations": max_steps,
+                "planner": f"vision:{model}" if model else "deterministic_single_pass",
+                "latest_viewport": None,
+                "iterations": [],
+                "fallback_reason": None,
+                "error": None,
+            }
+            self.vision_jobs[loop_id] = {"state": state, "stop_event": stop_event}
+            self.active_vision_id = loop_id
+            if len(self.vision_jobs) > 20:
+                oldest = next(iter(self.vision_jobs))
+                if oldest != loop_id:
+                    self.vision_jobs.pop(oldest, None)
+
+        def capture_fn(tag):
+            self.vision_dir.mkdir(exist_ok=True)
+            out_path = (self.vision_dir / f"{loop_id}_{tag}.png").resolve()
+            op = [{"action": "capture_viewport", "params": {"filepath": str(out_path), "resolution": resolution, "view": view}}]
+            if self.live_client.is_connected():
+                self.live_client.send(op)
+            else:
+                execute_headless_batch(Path(self.blender), op, allowed_roots=[self.root])
+            return out_path
+
+        def execute_fn(ops, conf):
+            if self.live_client.is_connected():
+                return self.live_client.send(ops, confirm_destructive=conf)
+            return execute_headless_batch(Path(self.blender), ops, confirm_destructive=conf, allowed_roots=[self.root])
+
+        def on_progress(progress):
+            with self.vision_lock:
+                cur = self.vision_jobs[loop_id]["state"]
+                cur.update(
+                    status=progress["status"],
+                    step=progress["step"],
+                    planner=progress["planner"],
+                    latest_viewport=progress["latest_viewport"],
+                    iterations=progress["iterations"],
+                    fallback_reason=progress.get("fallback_reason"),
+                )
+
+        def worker():
+            try:
+                res = run_vision_loop(
+                    prompt,
+                    capture_fn,
+                    execute_fn,
+                    context_fn=self.live_context,
+                    image_path=ref_path,
+                    place_reference_plane=place_plane,
+                    ollama_model=model,
+                    ollama_url=url,
+                    llm_api_key=api_key,
+                    max_iterations=max_steps,
+                    allowed_roots=[self.root],
+                    confirm_destructive=confirm,
+                    stop_event=stop_event,
+                    on_progress=on_progress,
+                )
+                with self.vision_lock:
+                    cur = self.vision_jobs[loop_id]["state"]
+                    cur.update(
+                        status=res["status"],
+                        planner=res["planner"],
+                        latest_viewport=res["latest_viewport"],
+                        iterations=res["iterations"],
+                        fallback_reason=res.get("fallback_reason"),
+                    )
+            except Exception as exc:
+                with self.vision_lock:
+                    cur = self.vision_jobs[loop_id]["state"]
+                    cur["status"] = "failed"
+                    cur["error"] = str(exc)
+
+        Thread(target=worker, daemon=True).start()
+        return self._serialize_vision_state(state)
+
+    def live_vision_status(self, loop_id):
+        if not re.fullmatch(r"[a-f0-9]{16}", loop_id):
+            raise ValueError("Invalid vision loop id")
+        with self.vision_lock:
+            entry = self.vision_jobs.get(loop_id)
+            if not entry:
+                raise ValueError("Unknown vision loop")
+            return self._serialize_vision_state(entry["state"])
+
+    def live_vision_stop(self, data):
+        target_id = str(data.get("id") or self.active_vision_id or "").strip()
+        with self.vision_lock:
+            entry = self.vision_jobs.get(target_id)
+            if not entry:
+                return {"stopped": False}
+            entry["stop_event"].set()
+            if entry["state"]["status"] == "running":
+                entry["state"]["status"] = "stopping"
+            return {"stopped": True, "id": target_id}
+
     def job(self, key):
         if not re.fullmatch("[a-f0-9]{16}",key):
             raise ValueError("Invalid job")
@@ -285,7 +453,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlsplit(self.path).path
-        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview", "/api/live/render", "/api/live/import"}
+        allowed_posts = {
+            "/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute",
+            "/api/live/preview", "/api/live/render", "/api/live/import",
+            "/api/live/capture", "/api/live/vision/start", "/api/live/vision/stop",
+        }
         if not self.trusted() or not self.headers.get("Origin") or route not in allowed_posts or self.headers.get("Content-Type")!="application/json":
             return self.send_error(403)
         try:
@@ -307,6 +479,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(self.studio.live_render_png(data), 200)
             if route == "/api/live/import":
                 return self.respond(self.studio.live_import_asset(data), 200)
+            if route == "/api/live/capture":
+                return self.respond(self.studio.live_capture(data), 200)
+            if route == "/api/live/vision/start":
+                return self.respond(self.studio.live_vision_start(data), 202)
+            if route == "/api/live/vision/stop":
+                return self.respond(self.studio.live_vision_stop(data), 200)
         except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError) as exc:
             self.respond({"error":str(exc)},400)
 
@@ -318,11 +496,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({**self.studio.info,"history":self.studio.history(),"busy":self.studio.busy.locked()})
         if route == "/api/live/status":
             return self.respond(self.studio.live_status())
+        if route.startswith("/api/live/vision/"):
+            try:
+                return self.respond(self.studio.live_vision_status(route.split("/")[-1]))
+            except ValueError as exc:
+                return self.respond({"error": str(exc)}, 404)
         try:
             if route == "/live-preview.glb":
                 path = self.studio.root / "_live_preview.glb"
             elif route == "/live-render.png":
                 path = self.studio.root / "_live_render.png"
+            elif route.startswith("/live-vision/"):
+                fname = route.split("/")[-1]
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(png|jpg|jpeg)", fname):
+                    raise ValueError()
+                path = (self.studio.vision_dir / fname).resolve()
+                if not path.is_relative_to(self.studio.vision_dir):
+                    raise ValueError()
             elif route.startswith("/api/job/"):
                 return self.respond(self.studio.status(route.split("/")[-1]))
             elif route.startswith("/files/"):

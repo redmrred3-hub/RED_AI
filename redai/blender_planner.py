@@ -901,6 +901,63 @@ def _encode_image_b64(path_str: str) -> str:
     return base64.b64encode(Path(path_str).read_bytes()).decode("ascii")
 
 
+def _post_chat_completion(
+    system_prompt: str,
+    user_text: str,
+    image_paths: Sequence[str],
+    model: str,
+    url: str,
+    api_key: Optional[str] = None,
+    timeout: float = 45.0,
+) -> str:
+    """Send multimodal chat message to Ollama (/api/chat) or OpenAI-compatible (/v1/chat/completions)."""
+    clean_url = url.rstrip("/")
+    is_openai_api = clean_url.endswith("/v1") or "/v1/" in clean_url or bool(api_key)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    if is_openai_api:
+        endpoint = clean_url if clean_url.endswith("/chat/completions") else (
+            clean_url + ("/chat/completions" if clean_url.endswith("/v1") else "/v1/chat/completions")
+        )
+        if image_paths:
+            user_content: Any = [{"type": "text", "text": user_text}]
+            for img_p in image_paths:
+                ext = Path(img_p).suffix.lower().lstrip(".") or "png"
+                b64 = _encode_image_b64(img_p)
+                user_content.append({"type": "image_url", "image_url": {"url": f"data:image/{ext};base64,{b64}"}})
+        else:
+            user_content = user_text
+        body = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.15,
+        }).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+
+    user_msg: Dict[str, Any] = {"role": "user", "content": user_text}
+    if image_paths:
+        user_msg["images"] = [_encode_image_b64(p) for p in image_paths]
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "system", "content": system_prompt}, user_msg],
+        "stream": False,
+        "options": {"temperature": 0.15},
+    }).encode("utf-8")
+    endpoint = clean_url + "/api/chat"
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("message", {}).get("content", "")
+
+
 def _query_llm(
     prompt: str,
     ctx: PlannerContext,
@@ -909,7 +966,6 @@ def _query_llm(
     api_key: Optional[str] = None,
     timeout: float = 45.0,
 ) -> List[Dict[str, Any]]:
-    """Query either Ollama (/api/chat) or OpenAI-compatible (/v1/chat/completions) LLM/VLM."""
     ref_summary = (
         f"Reference image analyzed: {ctx.reference_image['width']}x{ctx.reference_image['height']} "
         f"(orientation={ctx.reference_image['orientation']}, proportions={ctx.reference_image['proportions']}, "
@@ -927,55 +983,225 @@ def _query_llm(
         f"{ref_summary}\n"
         "Respond with ONLY a valid JSON array."
     )
+    images = [ctx.reference_image["filepath"]] if ctx.reference_image else []
+    user_text = prompt or "Model this reference image as a multi-part Blender assembly with procedural materials and lighting."
+    raw = _post_chat_completion(system_prompt, user_text, images, model=model, url=url, api_key=api_key, timeout=timeout)
+    return _extract_json_array(raw)
 
-    clean_url = url.rstrip("/")
-    is_openai_api = clean_url.endswith("/v1") or "/v1/" in clean_url or bool(api_key)
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
 
-    if is_openai_api:
-        endpoint = clean_url if clean_url.endswith("/chat/completions") else (
-            clean_url + ("/chat/completions" if clean_url.endswith("/v1") else "/v1/chat/completions")
-        )
-        user_content: Any = prompt
-        if ctx.reference_image:
-            ext = Path(ctx.reference_image["filepath"]).suffix.lower().lstrip(".") or "png"
-            b64 = _encode_image_b64(ctx.reference_image["filepath"])
-            user_content = [
-                {"type": "text", "text": prompt or "Model this reference image as a multi-part Blender assembly with procedural materials and lighting."},
-                {"type": "image_url", "image_url": {"url": f"data:image/{ext};base64,{b64}"}},
-            ]
-        body = json.dumps({
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            "temperature": 0.15,
-        }).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = data["choices"][0]["message"]["content"]
-        return _extract_json_array(content)
+def _extract_vision_decision(text: str) -> Dict[str, Any]:
+    cleaned = text.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned)
+    if fence:
+        cleaned = fence.group(1)
+    else:
+        obj_match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", cleaned)
+        if obj_match:
+            cleaned = obj_match.group(1)
+    parsed = json.loads(cleaned)
+    if isinstance(parsed, list):
+        return {"done": False, "critique": "Planned iterative operations.", "operations": parsed}
+    if isinstance(parsed, dict):
+        return {
+            "done": bool(parsed.get("done", False)),
+            "critique": str(parsed.get("critique", "")).strip() or "Inspected viewport.",
+            "operations": parsed.get("operations") if isinstance(parsed.get("operations"), list) else [],
+        }
+    raise ValueError("Vision LLM output must be a JSON object or operations list")
 
-    # Default: Ollama native /api/chat (supports multimodal `images` list cleanly)
-    user_msg: Dict[str, Any] = {"role": "user", "content": prompt or "Build from the attached reference image."}
+
+def _query_vision_step(
+    prompt: str,
+    ctx: PlannerContext,
+    viewport_path: Path | str,
+    prior_steps: Sequence[Dict[str, Any]],
+    step_num: int,
+    max_iterations: int,
+    model: str,
+    url: str,
+    api_key: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Dict[str, Any]:
+    images: List[str] = []
+    img_desc = []
     if ctx.reference_image:
-        user_msg["images"] = [_encode_image_b64(ctx.reference_image["filepath"])]
-    body = json.dumps({
-        "model": model,
-        "messages": [{"role": "system", "content": system_prompt}, user_msg],
-        "stream": False,
-        "options": {"temperature": 0.15},
-    }).encode("utf-8")
-    endpoint = clean_url + "/api/chat"
-    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    content = data.get("message", {}).get("content", "")
-    return _extract_json_array(content)
+        images.append(ctx.reference_image["filepath"])
+        img_desc.append(f"Image {len(images)} is the TARGET REFERENCE IMAGE.")
+    images.append(str(Path(viewport_path).resolve()))
+    img_desc.append(f"Image {len(images)} is the CURRENT LIVE BLENDER 3D VIEWPORT.")
+
+    history_summary = "; ".join(
+        f"Step {s['step']}: {s.get('critique', '')}" for s in prior_steps[-4:]
+    ) or "None yet (initial viewport state)."
+
+    system_prompt = (
+        "You are RED AI's visual Blender 5.1 artist running an Observe -> Critique -> Act loop.\n"
+        f"{' '.join(img_desc)}\n"
+        "Compare the current Blender 3D Viewport visually against the user's goal (and Target Reference Image if provided). "
+        "Suggest the next concrete improvement steps using allowlisted Blender actions, or set done=true when the result matches well.\n\n"
+        f"{describe_schema_for_prompt()}\n\n"
+        f"Step {step_num} of {max_iterations}. Active object: {ctx.active_object!r}. "
+        f"Scene objects: {ctx.scene_objects[:25]!r}. "
+        f"HOps available={ctx.hops_available}, BoxCutter available={ctx.boxcutter_available}.\n"
+        f"Prior steps: {history_summary}\n\n"
+        'Respond with ONLY a JSON object: {"done": false, "critique": "what needs improvement visually", "operations": [...]}.'
+    )
+    user_text = prompt or "Build and visually refine the 3D scene in Blender to match the reference image."
+    raw = _post_chat_completion(system_prompt, user_text, images, model=model, url=url, api_key=api_key, timeout=timeout)
+    return _extract_vision_decision(raw)
+
+
+def run_vision_loop(
+    prompt: str,
+    capture_fn,
+    execute_fn,
+    *,
+    context_fn=None,
+    image_path: Optional[Path | str] = None,
+    place_reference_plane: bool = True,
+    ollama_model: Optional[str] = None,
+    ollama_url: Optional[str] = None,
+    llm_api_key: Optional[str] = None,
+    max_iterations: int = 3,
+    allowed_roots: Optional[Sequence[Path]] = None,
+    confirm_destructive: bool = False,
+    stop_event=None,
+    on_progress=None,
+) -> Dict[str, Any]:
+    """Iteratively observe the Blender viewport, visually critique against goal/reference, and execute next edits."""
+    steps_limit = max(1, min(8, int(max_iterations)))
+    model = (ollama_model or os.environ.get("RED_AI_LLM_MODEL") or os.environ.get("RED_AI_OLLAMA_MODEL") or "").strip()
+    url = (ollama_url or os.environ.get("RED_AI_LLM_URL") or os.environ.get("RED_AI_OLLAMA_URL") or "http://127.0.0.1:11434").strip()
+    api_key = (llm_api_key or os.environ.get("RED_AI_LLM_API_KEY") or "").strip() or None
+
+    ref_info = inspect_reference_image(image_path) if image_path else None
+    iterations: List[Dict[str, Any]] = []
+    status = "completed"
+    fallback_reason = None
+
+    def _emit(cur_status: str, step: int, latest_vp: Optional[str] = None):
+        if on_progress is not None:
+            on_progress({
+                "status": cur_status,
+                "step": step,
+                "max_iterations": steps_limit,
+                "planner": f"vision:{model}" if model else "deterministic_single_pass",
+                "latest_viewport": latest_vp,
+                "iterations": list(iterations),
+                "fallback_reason": fallback_reason,
+            })
+
+    latest_vp: Optional[str] = None
+    for step in range(1, steps_limit + 1):
+        if stop_event is not None and stop_event.is_set():
+            status = "stopped"
+            break
+
+        before_vp = str(capture_fn(f"step{step}_observe"))
+        latest_vp = before_vp
+        ctx = context_fn() if context_fn is not None else PlannerContext()
+        ctx.place_reference_plane = place_reference_plane and step == 1
+        ctx.reference_image = ref_info
+
+        if not model:
+            plan = plan_deterministic(
+                prompt, ctx, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive
+            )
+            ops = plan["operations"]
+            exec_res = execute_fn(ops, confirm_destructive)
+            after_vp = str(capture_fn(f"step{step}_after"))
+            latest_vp = after_vp
+            iterations.append({
+                "step": step,
+                "before_viewport": before_vp,
+                "viewport": after_vp,
+                "critique": "No external Vision LLM configured: built initial multi-step scene and captured Blender viewport. Configure Ollama/OpenAI Vision for iterative visual critique.",
+                "done": True,
+                "operations": ops,
+                "execution": exec_res,
+            })
+            status = "completed_no_vlm"
+            _emit(status, step, after_vp)
+            break
+
+        try:
+            decision = _query_vision_step(
+                prompt, ctx, before_vp, iterations, step, steps_limit,
+                model=model, url=url, api_key=api_key,
+            )
+        except Exception as exc:
+            fallback_reason = str(exc)
+            if step == 1:
+                plan = plan_deterministic(
+                    prompt, ctx, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive
+                )
+                ops = plan["operations"]
+                exec_res = execute_fn(ops, confirm_destructive)
+                after_vp = str(capture_fn(f"step{step}_after"))
+                latest_vp = after_vp
+                iterations.append({
+                    "step": step,
+                    "before_viewport": before_vp,
+                    "viewport": after_vp,
+                    "critique": f"Vision LLM unavailable ({fallback_reason}); executed deterministic fallback and captured viewport.",
+                    "done": True,
+                    "operations": ops,
+                    "execution": exec_res,
+                })
+                status = "completed_fallback"
+            else:
+                status = "stopped_on_error"
+            _emit(status, step, latest_vp)
+            break
+
+        if stop_event is not None and stop_event.is_set():
+            status = "stopped"
+            break
+
+        raw_ops = decision.get("operations", [])
+        if not raw_ops:
+            iterations.append({
+                "step": step,
+                "before_viewport": before_vp,
+                "viewport": before_vp,
+                "critique": decision.get("critique", "Scene matches target."),
+                "done": True,
+                "operations": [],
+                "execution": None,
+            })
+            status = "completed"
+            _emit(status, step, before_vp)
+            break
+
+        validated = validate_batch(raw_ops, allowed_roots=allowed_roots, confirm_destructive=confirm_destructive)
+        ops = [{"action": o["action"], "params": o["params"]} for o in validated]
+        exec_res = execute_fn(ops, confirm_destructive)
+        after_vp = str(capture_fn(f"step{step}_after"))
+        latest_vp = after_vp
+        iterations.append({
+            "step": step,
+            "before_viewport": before_vp,
+            "viewport": after_vp,
+            "critique": decision.get("critique", ""),
+            "done": bool(decision.get("done", False)),
+            "operations": ops,
+            "execution": exec_res,
+        })
+        _emit("running" if not decision.get("done") and step < steps_limit else "completed", step, after_vp)
+        if decision.get("done"):
+            status = "completed"
+            break
+
+    return {
+        "schema_version": "redai.vision_loop.v1",
+        "status": status,
+        "prompt": prompt,
+        "planner": f"vision:{model}" if model else "deterministic_single_pass",
+        "reference_image": ref_info,
+        "latest_viewport": latest_vp,
+        "iterations": iterations,
+        "fallback_reason": fallback_reason,
+    }
 
 
 def plan_instructions(

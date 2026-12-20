@@ -15,7 +15,7 @@ import urllib.request
 
 from redai.__main__ import main
 from redai.blender_live import LiveBlenderClient, execute_headless_batch
-from redai.blender_planner import PlannerContext, plan_deterministic, plan_instructions
+from redai.blender_planner import PlannerContext, plan_deterministic, plan_instructions, run_vision_loop
 from redai.blender_schema import (
     BlenderSecurityError,
     BlenderValidationError,
@@ -226,6 +226,155 @@ class PlannerTests(unittest.TestCase):
             user_content = seen_req["body"]["messages"][1]["content"]
             self.assertTrue(any(part.get("type") == "image_url" for part in user_content))
 
+    def test_vision_loop_multistep_stop_and_no_vlm(self):
+        import struct
+        import tempfile
+        import zlib
+
+        def _write_test_png(path: Path, rgb=(160, 70, 50), size=12):
+            def _chunk(tag: bytes, payload: bytes) -> bytes:
+                return struct.pack("!I", len(payload)) + tag + payload + struct.pack("!I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+            row = b"\x00" + (bytes(rgb) * size)
+            raw = zlib.compress(row * size)
+            ihdr = struct.pack("!IIBBBBB", size, size, 8, 2, 0, 0, 0)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", raw) + _chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vp_op = validate_operation(
+                {"action": "capture_viewport", "params": {"filepath": str(root / "snap.png"), "resolution": 512, "view": "HERO"}},
+                allowed_roots=[root],
+            )
+            self.assertEqual(vp_op["params"]["view"], "HERO")
+            with self.assertRaises(BlenderValidationError):
+                validate_operation({"action": "capture_viewport", "params": {"filepath": str(root / "snap.png"), "view": "INVALID"}})
+
+            ref_img = root / "ref.png"
+            _write_test_png(ref_img, rgb=(220, 40, 40))
+
+            captured_paths = []
+            executed_batches = []
+
+            def _capture(tag: str) -> str:
+                p = root / f"{tag}.png"
+                _write_test_png(p, rgb=(80, 120, 190))
+                captured_paths.append(p)
+                return str(p)
+
+            def _execute(ops, confirm_destructive=False):
+                executed_batches.append((ops, confirm_destructive))
+                return {"ok": True, "count": len(ops)}
+
+            clean_env = {k: v for k, v in os.environ.items() if k not in {"RED_AI_LLM_MODEL", "RED_AI_OLLAMA_MODEL"}}
+            with patch.dict(os.environ, clean_env, clear=True):
+                no_vlm = run_vision_loop(
+                    "metallic crate",
+                    _capture,
+                    _execute,
+                    context_fn=lambda: PlannerContext(),
+                    image_path=ref_img,
+                    max_iterations=3,
+                    allowed_roots=[root],
+                )
+            self.assertEqual(no_vlm["status"], "completed_no_vlm")
+            self.assertEqual(no_vlm["planner"], "deterministic_single_pass")
+            self.assertEqual(len(no_vlm["iterations"]), 1)
+            self.assertGreaterEqual(len(captured_paths), 2)
+            self.assertEqual(len(executed_batches), 1)
+
+            vlm_requests = []
+            vlm_replies = [
+                json.dumps({
+                    "done": False,
+                    "critique": "Initial hull silhouette needs BoxCutter vents.",
+                    "operations": [{"action": "build_assembly", "params": {"kind": "spaceship", "name": "Ship", "detail_level": "high"}}],
+                }),
+                json.dumps({
+                    "done": False,
+                    "critique": "Cut panel vents on Ship upper fuselage.",
+                    "operations": [{"action": "boxcutter_workflow", "params": {"target": "Ship", "operation": "box_cut", "center": [0, 0, 0.5]}}],
+                }),
+                json.dumps({
+                    "done": True,
+                    "critique": "Matches target silhouette and cut lines.",
+                    "operations": [],
+                }),
+            ]
+
+            class _FakeHTTPResp:
+                def __init__(self, payload: bytes):
+                    self._payload = payload
+
+                def read(self):
+                    return self._payload
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def _fake_urlopen(req, timeout=60):
+                body = json.loads(req.data.decode("utf8"))
+                vlm_requests.append({"auth": req.headers.get("Authorization"), "body": body})
+                reply = vlm_replies[len(vlm_requests) - 1]
+                return _FakeHTTPResp(json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf8"))
+
+            executed_batches.clear()
+            progress_events = []
+            with patch("redai.blender_planner.urllib.request.urlopen", side_effect=_fake_urlopen):
+                res = run_vision_loop(
+                    "Build sleek scout ship",
+                    _capture,
+                    _execute,
+                    context_fn=lambda: PlannerContext(hops_available=True, boxcutter_available=True),
+                    image_path=ref_img,
+                    ollama_model="gpt-4o",
+                    ollama_url="https://api.example.com/v1",
+                    llm_api_key="vision-secret-key",
+                    max_iterations=4,
+                    allowed_roots=[root],
+                    on_progress=progress_events.append,
+                )
+
+            self.assertEqual(res["status"], "completed")
+            self.assertEqual(res["planner"], "vision:gpt-4o")
+            self.assertEqual(len(res["iterations"]), 3)
+            self.assertEqual(res["iterations"][0]["operations"][0]["action"], "build_assembly")
+            self.assertEqual(res["iterations"][1]["operations"][0]["action"], "boxcutter_workflow")
+            self.assertTrue(res["iterations"][2]["done"])
+            self.assertEqual(len(executed_batches), 2)
+            self.assertGreaterEqual(len(progress_events), 3)
+            self.assertEqual(vlm_requests[0]["auth"], "Bearer vision-secret-key")
+            img_parts = [p for p in vlm_requests[0]["body"]["messages"][1]["content"] if p.get("type") == "image_url"]
+            self.assertEqual(len(img_parts), 2)
+
+            stop_ev = threading.Event()
+            stop_calls = []
+
+            def _stop_after_first(ops, confirm_destructive=False):
+                stop_calls.append(len(ops))
+                stop_ev.set()
+                return {"ok": True}
+
+            vlm_requests.clear()
+            with patch("redai.blender_planner.urllib.request.urlopen", side_effect=_fake_urlopen):
+                stopped_res = run_vision_loop(
+                    "Build sleek scout ship",
+                    _capture,
+                    _stop_after_first,
+                    context_fn=lambda: PlannerContext(),
+                    ollama_model="gpt-4o",
+                    ollama_url="https://api.example.com/v1",
+                    max_iterations=4,
+                    allowed_roots=[root],
+                    stop_event=stop_ev,
+                )
+            self.assertEqual(stopped_res["status"], "stopped")
+            self.assertEqual(len(stopped_res["iterations"]), 1)
+            self.assertEqual(len(stop_calls), 1)
+
 
 class LiveBridgeAndStudioTests(unittest.TestCase):
     def test_loopback_bridge_client_and_token_auth(self):
@@ -434,14 +583,31 @@ class LiveBridgeAndStudioTests(unittest.TestCase):
                     glb_doc += b" " * ((4 - len(glb_doc) % 4) % 4)
                     valid_glb = b"glTF" + _st.pack("<III", 2, 20 + len(glb_doc), len(glb_doc)) + b"JSON" + glb_doc
 
+                    import zlib as _zl
+
+                    def _write_snap_png(p: Path, rgb=(90, 140, 210), size=8):
+                        def _chk(tag, pay):
+                            return _st.pack("!I", len(pay)) + tag + pay + _st.pack("!I", _zl.crc32(tag + pay) & 0xFFFFFFFF)
+                        row = b"\x00" + (bytes(rgb) * size)
+                        raw = _zl.compress(row * size)
+                        ihdr = _st.pack("!IIBBBBB", size, size, 8, 2, 0, 0, 0)
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b"\x89PNG\r\n\x1a\n" + _chk(b"IHDR", ihdr) + _chk(b"IDAT", raw) + _chk(b"IEND", b""))
+
+                    def _fake_send(ops, confirm_destructive=False):
+                        for o in ops:
+                            if o.get("action") == "capture_viewport" and o.get("params", {}).get("filepath"):
+                                _write_snap_png(Path(o["params"]["filepath"]))
+                        return {
+                            "ok": True,
+                            "result": {"action": ops[-1]["action"], "active_object": "KaggleMesh", "ops_count": len(ops)},
+                        }
+
                     fake_client = Obj(
                         is_connected=lambda: True,
                         ping=lambda: {"blender_version": "5.1.1", "hops_available": True, "boxcutter_available": True},
                         inspect_scene=lambda audit=False: {"objects": [{"name": "KaggleMesh"}]},
-                        send=lambda ops, confirm_destructive=False: {
-                            "ok": True,
-                            "result": {"action": ops[-1]["action"], "active_object": "KaggleMesh", "ops_count": len(ops)},
-                        },
+                        send=_fake_send,
                     )
                     app.live_client = fake_client
                     imp_req = urllib.request.Request(
@@ -470,6 +636,51 @@ class LiveBridgeAndStudioTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as imp_err:
                         urllib.request.urlopen(bad_glb_req)
                     self.assertEqual(imp_err.exception.code, 400)
+
+                    # Vision Loop snapshot & async Observe->Critique->Act HTTP endpoints
+                    cap_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/live/capture",
+                        data=json.dumps({"view": "HERO", "resolution": 384}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(cap_req) as cap_resp:
+                        self.assertEqual(cap_resp.status, 200)
+                        cap_data = json.loads(cap_resp.read().decode("utf-8"))
+                    self.assertTrue(cap_data["url"].startswith("/live-vision/"))
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}{cap_data['url']}") as png_resp:
+                        self.assertEqual(png_resp.status, 200)
+                        self.assertEqual(png_resp.read(8), b"\x89PNG\r\n\x1a\n")
+
+                    clean_env = {k: v for k, v in os.environ.items() if k not in {"RED_AI_LLM_MODEL", "RED_AI_OLLAMA_MODEL"}}
+                    with patch.dict(os.environ, clean_env, clear=True):
+                        vstart_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/live/vision/start",
+                            data=json.dumps({"prompt": "sci-fi crate", "max_iterations": 2, "view": "HERO"}).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(vstart_req) as vstart_resp:
+                            self.assertEqual(vstart_resp.status, 202)
+                            vstate = json.loads(vstart_resp.read().decode("utf-8"))
+                        vid = vstate["id"]
+                        deadline = time.time() + 5.0
+                        while vstate.get("status") in {"starting", "running"} and time.time() < deadline:
+                            time.sleep(0.05)
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/live/vision/{vid}") as poll_resp:
+                                self.assertEqual(poll_resp.status, 200)
+                                vstate = json.loads(poll_resp.read().decode("utf-8"))
+                        self.assertEqual(vstate["status"], "completed_no_vlm")
+                        self.assertTrue(vstate.get("latest_viewport_url", "").startswith("/live-vision/"))
+                        vstop_req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}/api/live/vision/stop",
+                            data=json.dumps({"id": vid}).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(vstop_req) as vstop_resp:
+                            self.assertEqual(vstop_resp.status, 200)
+                            self.assertIn("stopped", json.loads(vstop_resp.read().decode("utf-8")))
 
                     # Cross-origin POST without Origin header must stay forbidden (403)
                     bad_req = urllib.request.Request(

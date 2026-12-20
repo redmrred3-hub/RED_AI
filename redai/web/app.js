@@ -118,6 +118,51 @@ $('liveRender').onclick=async()=>{
   try{message('Rendering preview in Blender…',true);const r=await api('live/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({engine:'AUTO',resolution:768,samples:16})});$('fallback').src=r.url;$('fallback').hidden=false;message(`Rendered via ${r.render.engine}.`);}
   catch(e){message(e.message)}
 };
+$('liveCaptureBtn').onclick=async()=>{
+  try{message('Capturing Blender viewport…',true);const r=await api('live/capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({view:$('visionView').value,resolution:512})});$('fallback').src=r.url;$('fallback').hidden=false;message(`Captured viewport (${r.capture.method||'opengl'}).`);}
+  catch(e){message(e.message)}
+};
+function renderVisionFeed(state){
+  $('visionBadge').textContent=`${state.status} · ${state.step}/${state.max_iterations}`;
+  $('visionBadge').classList.toggle('ok',state.status==='completed'||state.status==='completed_no_vlm');
+  const feed=$('visionFeed');
+  feed.hidden=!state.iterations?.length;
+  feed.replaceChildren(...(state.iterations||[]).map(it=>{
+    const card=document.createElement('div');card.className='vStep';
+    const b=document.createElement('b');b.textContent=`Step ${it.step} (${it.operations.length} ops): `;
+    card.append(b,document.createTextNode(it.critique||'Executed.'));
+    return card;
+  }));
+  if(state.latest_viewport_url){
+    $('fallback').src=state.latest_viewport_url+'?t='+Date.now();
+    $('fallback').hidden=false;
+  }
+}
+$('liveVisionStart').onclick=async()=>{
+  try{
+    const base=await buildLivePayload();
+    base.max_iterations=Number($('visionSteps').value||3);
+    base.view=$('visionView').value;
+    $('liveVisionStart').disabled=true;$('liveVisionStop').disabled=false;
+    message('Starting Blender Viewport Vision Loop…',true);
+    let state=await api('live/vision/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(base)});
+    renderVisionFeed(state);
+    while(state.status==='running'||state.status==='stopping'){
+      await sleep(750);
+      state=await api('live/vision/'+state.id);
+      renderVisionFeed(state);
+    }
+    if(state.status==='failed')throw Error(state.error||'Vision loop failed');
+    $('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(state.iterations,null,2);
+    message(`Vision loop finished (${state.status}).`);
+    await refreshLive();
+  }catch(e){message(e.message)}
+  finally{$('liveVisionStart').disabled=false;$('liveVisionStop').disabled=true}
+};
+$('liveVisionStop').onclick=async()=>{
+  try{await api('live/vision/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});message('Stopping Vision Loop after current step…');}
+  catch(e){message(e.message)}
+};
 async function sendModelToLiveBlender(payload){
   message('Importing 3D model into Live Blender…',true);
   const r=await api('live/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});

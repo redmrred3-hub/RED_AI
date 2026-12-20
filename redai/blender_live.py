@@ -302,6 +302,11 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         rep["mode"] = bpy.context.mode
         return {"action": "inspect_live_scene", "scene": rep}
 
+    if action == "capture_viewport":
+        from redai.blender_builders import capture_viewport_in_blender
+        _ensure_object_mode(bpy)
+        return capture_viewport_in_blender(bpy, _view3d_override, p)
+
     if action == "undo_step":
         steps = p.get("steps", 1)
         done = 0

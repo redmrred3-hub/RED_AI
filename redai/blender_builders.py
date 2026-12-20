@@ -703,6 +703,67 @@ def render_scene_in_blender(bpy, view3d_override, p: Dict[str, Any]) -> Dict[str
     return {"action": "render_scene", "filepath": str(fp), "engine": chosen, "bytes": fp.stat().st_size if fp.is_file() else 0}
 
 
+def capture_viewport_in_blender(bpy, view3d_override, p: Dict[str, Any]) -> Dict[str, Any]:
+    """Capture a fast OpenGL viewport snapshot for visual observation (falls back in background mode)."""
+    scene = bpy.context.scene
+    fp = Path(p["filepath"])
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    view_mode = p.get("view", "HERO")
+
+    saved = (
+        scene.render.filepath,
+        scene.render.resolution_x,
+        scene.render.resolution_y,
+        scene.render.resolution_percentage,
+        scene.render.image_settings.file_format,
+    )
+    method = "opengl"
+    try:
+        if view_mode != "ACTIVE" or scene.camera is None:
+            view_map = {"HERO": "hero_3quarter", "FRONT": "front", "SIDE": "side", "TOP": "top"}
+            setup_camera_in_blender(
+                bpy, view3d_override,
+                {"target": None, "view": view_map.get(view_mode, "hero_3quarter"), "lens_mm": 50.0, "distance_scale": 1.35, "name": "RED_AI_Camera"},
+            )
+            if not any(o.type == "LIGHT" for o in scene.objects):
+                setup_lighting_in_blender(bpy, view3d_override, {"style": "studio_3point", "target": None, "intensity": 1.0, "world_strength": 0.35})
+
+        scene.render.resolution_x = scene.render.resolution_y = p["resolution"]
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = "JPEG" if fp.suffix.lower() in {".jpg", ".jpeg"} else "PNG"
+        scene.render.filepath = str(fp)
+
+        use_opengl = not bool(bpy.app.background) and hasattr(bpy.ops.render, "opengl")
+        if use_opengl:
+            try:
+                with view3d_override(bpy):
+                    bpy.ops.render.opengl(write_still=True, view_context=(view_mode == "ACTIVE"))
+            except Exception:
+                use_opengl = False
+        if not use_opengl:
+            method = "render_fallback"
+            res = render_scene_in_blender(
+                bpy, view3d_override,
+                {"filepath": str(fp), "engine": "AUTO", "resolution": p["resolution"], "samples": 4},
+            )
+            return {**res, "action": "capture_viewport", "method": method, "view": view_mode}
+        return {
+            "action": "capture_viewport",
+            "filepath": str(fp),
+            "method": method,
+            "view": view_mode,
+            "bytes": fp.stat().st_size if fp.is_file() else 0,
+        }
+    finally:
+        (
+            scene.render.filepath,
+            scene.render.resolution_x,
+            scene.render.resolution_y,
+            scene.render.resolution_percentage,
+            scene.render.image_settings.file_format,
+        ) = saved
+
+
 def animate_turntable_in_blender(bpy, view3d_override, resolve_obj, p: Dict[str, Any]) -> Dict[str, Any]:
     scene = bpy.context.scene
     scene.frame_start = p["frame_start"]
