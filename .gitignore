@@ -13,3 +13,9 @@ datasets/
 *.ckpt
 *.pth
 *.pt
+node_modules/
+.redai-local.json
+*.blend
+*.glb
+*.fbx
+.ipynb_checkpoints/

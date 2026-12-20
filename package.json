@@ -1,0 +1,7 @@
+{
+  "name": "red-ai-preview",
+  "private": true,
+  "dependencies": { "three": "0.180.0" },
+  "devDependencies": { "playwright-core": "1.56.1" },
+  "scripts": { "test:ui": "node tests/browser.mjs" }
+}
