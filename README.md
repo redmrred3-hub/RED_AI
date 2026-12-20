@@ -55,8 +55,21 @@ Use `scene.issue_counts` to see how many objects need review. Check each object'
 | `unassigned_material` | Check the material slots used by the affected faces. |
 | `non_unit_scale` | Review scale before baking or export, especially for mirrored objects. |
 
-These checks test UV layer presence and material assignment. They do not evaluate
-UV overlap, texture quality or shader correctness.
+### Run a mesh audit
+
+```powershell
+python -m redai scene "D:\Assets\Chair.blend" --audit
+```
+
+The optional audit checks isolated vertices, wire edges, boundary edges, edges
+shared by more than two faces, and zero-area faces. It also checks the active UV
+map for non-finite coordinates and faces collapsed to a point or line.
+
+Read `scene.recommendations` for suggested actions. Each object's `mesh.audit.counts`
+shows nonzero findings by element count. For example, one open quad has four
+boundary edges but contributes one object to `scene.issue_counts.boundary_edges`.
+An opening can be intentional. The audit never edits geometry and does not check
+UV overlap, texture quality or shader correctness. Linked meshes share one audit.
 
 ## Development
 

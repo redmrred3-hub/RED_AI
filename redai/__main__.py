@@ -27,7 +27,7 @@ def find_blender(explicit=None):
     return None
 
 
-def inspect_blender(executable, scene=None):
+def inspect_blender(executable, scene=None, *, audit=False):
     script = Path(__file__).with_name("scene_probe.py" if scene else "blender_probe.py")
     command = [str(executable), "--background"]
     if scene:
@@ -36,6 +36,8 @@ def inspect_blender(executable, scene=None):
     if scene:
         command.append(str(scene))
     probe_args = [str(scene)] if scene else []
+    if audit:
+        probe_args.append("--audit")
     with TemporaryDirectory() as directory:
         destination = Path(directory) / "report.json"
         result = subprocess.run(
@@ -55,6 +57,7 @@ def main(argv=None):
     doctor.add_argument("--inspect", action="store_true", help="Start Blender in background mode")
     scene = commands.add_parser("scene", help="Read a saved Blender scene and print JSON")
     scene.add_argument("file", type=Path, help="Path to a trusted .blend file")
+    scene.add_argument("--audit", action="store_true", help="Check topology and active UV coordinates")
     for command in (doctor, scene):
         command.add_argument("--blender", help="Path to the Blender executable")
     args = parser.parse_args(argv)
@@ -69,7 +72,7 @@ def main(argv=None):
     elif source is not None or args.inspect:
         try:
             if source:
-                report["scene"] = inspect_blender(blender, source)
+                report["scene"] = inspect_blender(blender, source, audit=args.audit)
             else:
                 report["inspection"] = inspect_blender(blender)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
