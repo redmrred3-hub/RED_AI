@@ -23,7 +23,13 @@ form{overflow:auto;background:#18181bf7;border:1px solid #302e32;border-radius:1
 label{display:block;margin-top:16px;flex:1;min-width:0}label span{display:block;font-size:10.5px;font-weight:700;letter-spacing:.085em;text-transform:uppercase;color:#b5b2ba;margin-bottom:7px}
 textarea,select,input:not([type=checkbox]){width:100%;padding:10px 12px;background:#0d0e10;border:1px solid #28282c;border-radius:8px}
 textarea{font-size:14px;resize:vertical;min-height:78px}input[type=file]{font-size:12px;padding:8px!important}input::file-selector-button{background:#302e34;border:0;border-radius:5px;color:white;padding:6px 8px}
-#examples{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}#examples button,.formats a{border:1px solid #38363a;font-size:12px;color:#c7c4cc;padding:5px 10px}
+#examples{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}#examples button,.formats a,#liveExamples button,.liveActions button{border:1px solid #38363a;font-size:12px;color:#c7c4cc;padding:5px 10px}
+#liveExamples,.liveBar,.liveActions{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.pill{font:11px/1.4 Consolas,monospace;border:1px solid #343238;background:#101014;padding:4px 8px;border-radius:6px;color:#b8b5be}
+.pill.ok{border-color:#2c6b4f;color:#7ff0bc}
+.liveActions button{flex:1;min-height:34px;background:#201f24}
+.liveActions .accentBtn{background:linear-gradient(110deg,#ff444a,#ed1529);border-color:#ff6266;color:#fff;font-weight:650}
+#livePlanOut{margin:12px 0 0;padding:10px;background:#0b0c0e;border:1px solid #2b2930;border-radius:8px;font:11px/1.45 Consolas,monospace;color:#d6d4dc;max-height:170px;overflow:auto;white-space:pre-wrap}
 p{font-size:12px;color:var(--soft);margin-top:8px;line-height:1.5}
 .pair{gap:12px}details{border-top:1px solid var(--border);padding-block:16px}summary{cursor:pointer;list-style:none;font-weight:580}
 summary:after{content:"+";color:var(--soft);float:right}details[open] summary:after{content:"−"}

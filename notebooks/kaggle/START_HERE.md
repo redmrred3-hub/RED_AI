@@ -18,7 +18,7 @@ The [nine-cell notebook](RED_AI_Kaggle.ipynb), [copyable cells](Copy_cells.md) a
 
 ## A. Test the notebook first
 
-1. Sign into Kaggle with an account that has access to the model dataset and GPU quota. Create a **private** notebook and import **RED_AI_Kaggle.ipynb**. Alternatively, copy the nine code blocks from **Copy_cells.md** into separate cells.
+1. Sign into Kaggle with an account that has access to the model dataset and GPU quota. Create a **private** notebook and import **RED_AI_Kaggle.ipynb**. Alternatively, copy the nine code blocks from **Copy_cells.md** into separate cells. (`redmrred3-hub/RED_AI` is public, so cloning `main` works with Kaggle Internet ON without a GitHub token; contributors open pull requests from feature branches.)
 2. Turn on Internet. Keep the accelerator off for the first check. Use **Add Input** to attach the Hunyuan3D 2.1 weights dataset. It should contain `hunyuan3d-dit-v2-1` and `hunyuan3d-vae-v2-1` with checkpoints and YAML configs. The old dataset handle was `volo000/red-ai-hunyuan3d-2-1-models`. Confirm the actual handle on Kaggle. Private datasets require access. Do not put secrets into the code.
 3. Attach a small image dataset containing one `reference.png` with a transparent background, or set `IMAGE_PATH` in cell 1. Quixel materials are optional for this shape test.
 4. Run all nine cells with `RUN_GPU = False`. The notebook fetches pinned RED AI and Tencent source, checks the mount, installs missing Python packages and imports the runtime. Check the printed model paths and image preview. Fix errors before using GPU time.

@@ -11,6 +11,8 @@ import shutil
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
+from .blender_live import LiveBlenderClient, execute_headless_batch, launch_live_blender
+from .blender_planner import PlannerContext, plan_instructions
 from .engine import build, new_folder, PRODUCTS
 from .resources import maps_in
 from .shape import availability
@@ -44,12 +46,85 @@ class Studio:
         self.root.mkdir(exist_ok=True,parents=True)
         self.blender, self.model = blender, model
         self.busy = Lock()
+        self.live_port = int(os.environ.get("RED_AI_BLENDER_PORT", "9876"))
+        self.live_client = LiveBlenderClient(port=self.live_port, allowed_roots=[self.root])
         self.packs = {f"{i+1} / {name}": maps for i,lib in enumerate(libraries)
                       for name,maps in lib["packs"].items()}
         gpu = availability()
         self.info = {"gpu":gpu, "blender":bool(blender), "packs":sorted(self.packs),
                      "ai":bool(model and not gpu["missing"] and gpu["free_gib"]>=10),
                      "text_model":bool(os.environ.get("RED_AI_TEXT_MODEL"))}
+
+    def live_status(self):
+        connected = self.live_client.is_connected()
+        data = {
+            "connected": connected,
+            "port": self.live_port,
+            "blender_configured": bool(self.blender),
+            "ping": None,
+            "scene": None,
+        }
+        if connected:
+            try:
+                data["ping"] = self.live_client.ping()
+                data["scene"] = self.live_client.inspect_scene(audit=False)
+            except Exception as exc:
+                data["error"] = str(exc)
+        return data
+
+    def live_context(self):
+        if self.live_client.is_connected():
+            try:
+                return PlannerContext.from_live_ping(self.live_client.ping(), self.live_client.inspect_scene(audit=False))
+            except Exception:
+                pass
+        return PlannerContext()
+
+    def live_plan(self, data):
+        prompt = str(data.get("prompt", "")).strip()
+        if not prompt:
+            raise ValueError("Enter a Blender instruction first.")
+        ollama = str(data.get("ollama_model", "")).strip() or None
+        confirm = bool(data.get("confirm_destructive", False))
+        return plan_instructions(
+            prompt, self.live_context(), ollama_model=ollama,
+            allowed_roots=[self.root], confirm_destructive=confirm,
+        )
+
+    def live_execute(self, data):
+        confirm = bool(data.get("confirm_destructive", False))
+        ops = data.get("operations")
+        plan_res = None
+        if not ops:
+            plan_res = self.live_plan(data)
+            ops = plan_res["operations"]
+        if self.live_client.is_connected():
+            exec_res = self.live_client.send(ops, confirm_destructive=confirm)
+            mode = "live"
+        elif data.get("fallback_headless") and self.blender:
+            exec_res = execute_headless_batch(
+                Path(self.blender), ops, confirm_destructive=confirm, allowed_roots=[self.root]
+            )
+            mode = "headless_fallback"
+        else:
+            raise RuntimeError("Live Blender Bridge is offline. Click Launch Blender or start bridge_live.py.")
+        return {"mode": mode, "plan": plan_res, "execution": exec_res, "live": self.live_status()}
+
+    def live_launch(self):
+        if self.live_client.is_connected():
+            return {"status": "already_running", **self.live_status()}
+        if not self.blender:
+            raise ValueError("Blender executable not configured. Pass --blender or set RED_AI_BLENDER.")
+        proc = launch_live_blender(Path(self.blender), port=self.live_port, background=False)
+        return {"status": "launched", "pid": proc.pid, "port": self.live_port}
+
+    def live_preview_glb(self):
+        if not self.live_client.is_connected():
+            raise RuntimeError("Connect to Live Blender first.")
+        preview_path = self.root / "_live_preview.glb"
+        self.live_client.send([{"action": "export_asset", "params": {"filepath": str(preview_path), "format": "glb", "selected_only": False}}])
+        scene = self.live_client.inspect_scene(audit=False)
+        return {"url": "/live-preview.glb?t=" + str(int(os.stat(preview_path).st_mtime_ns)), "scene": scene}
 
     def job(self, key):
         if not re.fullmatch("[a-f0-9]{16}",key):
@@ -134,15 +209,26 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if not self.trusted() or not self.headers.get("Origin") or self.path!="/api/jobs" or self.headers.get("Content-Type")!="application/json":
+        route = urlsplit(self.path).path
+        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview"}
+        if not self.trusted() or not self.headers.get("Origin") or route not in allowed_posts or self.headers.get("Content-Type")!="application/json":
             return self.send_error(403)
         try:
             length = int(self.headers.get("Content-Length",0))
             if not 0 < length <= LIMIT:
                 raise ValueError("Upload exceeds 52 MB. Use the CLI for larger assets.")
             data = json.loads(self.rfile.read(length))
-            self.respond({"id":self.studio.start(data)},202)
-        except (ValueError,TypeError,KeyError,AttributeError,OSError) as exc:
+            if route == "/api/jobs":
+                return self.respond({"id":self.studio.start(data)},202)
+            if route == "/api/live/launch":
+                return self.respond(self.studio.live_launch(), 200)
+            if route == "/api/live/plan":
+                return self.respond(self.studio.live_plan(data), 200)
+            if route == "/api/live/execute":
+                return self.respond(self.studio.live_execute(data), 200)
+            if route == "/api/live/preview":
+                return self.respond(self.studio.live_preview_glb(), 200)
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError) as exc:
             self.respond({"error":str(exc)},400)
 
     def do_GET(self):
@@ -151,10 +237,14 @@ class Handler(BaseHTTPRequestHandler):
         route = urlsplit(self.path).path
         if route == "/api/status":
             return self.respond({**self.studio.info,"history":self.studio.history(),"busy":self.studio.busy.locked()})
+        if route == "/api/live/status":
+            return self.respond(self.studio.live_status())
         try:
-            if route.startswith("/api/job/"):
+            if route == "/live-preview.glb":
+                path = self.studio.root / "_live_preview.glb"
+            elif route.startswith("/api/job/"):
                 return self.respond(self.studio.status(route.split("/")[-1]))
-            if route.startswith("/files/"):
+            elif route.startswith("/files/"):
                 _,_,key,name = route.split("/")
                 if name not in PRODUCTS:
                     raise ValueError()
