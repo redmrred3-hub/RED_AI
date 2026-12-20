@@ -1,7 +1,7 @@
 # RED AI
 
 RED AI is a Blender assistant in development. Its local tools inspect saved scenes,
-check for Blender and inventory add-ons. Asset generation, editing and a preview are planned.
+audit geometry, repair mesh copies and inventory add-ons.
 
 ## Check your setup
 
@@ -71,13 +71,45 @@ boundary edges but contributes one object to `scene.issue_counts.boundary_edges`
 An opening can be intentional. The audit never edits geometry and does not check
 UV overlap, texture quality or shader correctness. Linked meshes share one audit.
 
+## Preview and repair a mesh
+
+Use a trusted file and a Blender version at least as recent as the project.
+Preview isolated vertex removal first. The preview works in memory and writes no project.
+
+```powershell
+python -m redai repair "D:\Assets\Chair.blend"
+```
+
+Check `repair.objects` for planned removal counts and skip reasons. To apply the
+same cleanup, specify a new filename alongside the source. Reopen it for review.
+
+```powershell
+python -m redai repair "D:\Assets\Chair.blend" --output "D:\Assets\Chair.cleaned.blend"
+python -m redai scene "D:\Assets\Chair.cleaned.blend" --audit
+```
+
+- Add `--remove-zero-area` to remove faces with exactly zero area. Add
+  `--remove-wires` to remove edges without faces. Use the same flags for preview
+  and save. Cleanup runs in face, edge, then isolated vertex order.
+- Cleanup skips linked, overridden, shared, surface-free and non-object-mode
+  meshes. It also skips meshes with shape keys, vertex groups, modifiers,
+  mesh animation data or custom normals. It leaves at least one face on each mesh.
+- Only the active scene is processed. A successful save creates a separate
+  project beside the original to keep relative asset paths valid. Existing files
+  are never replaced. If nothing changes, no copy is written. To undo, reopen
+  the original. Review the copy before using it for export.
+- Holes, overlapping surfaces and UV mapping need artistic decisions. Cleanup
+  leaves them alone. Mesh edits can change vertex indices.
+
 ## Development
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-- `redai/` contains the local command and Blender probe. Tests simulate Blender.
+- `redai/` contains the local command and Blender probes. Set `RED_AI_BLENDER`
+  to a trusted Blender executable to include the disposable project integration test.
+  The test previews cleanup, saves and reopens a copy, and checks the original bytes.
 - `RED_AI` is the original notebook export. Keep it intact.
 - Keep local models, datasets and generated assets in the ignored `models/`,
   `datasets/` and `outputs/` directories. Keep credentials out of Git.

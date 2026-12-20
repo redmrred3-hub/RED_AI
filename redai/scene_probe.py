@@ -1,4 +1,4 @@
-"""Read the active scene in a background Blender process. Never save the file."""
+"""Inspect the active scene or explicitly save cleanup results to a separate copy."""
 
 from collections import Counter
 import json
@@ -129,14 +129,94 @@ def scene_report(scene, *, audit=False):
     return report
 
 
+def skip_reason(obj):
+    mesh = obj.data
+    if obj.library or mesh.library or obj.override_library or mesh.override_library:
+        return "linked_or_overridden"
+    if mesh.users != 1 or len(obj.users_scene) != 1:
+        return "shared"
+    if not mesh.polygons:
+        return "no_surface"
+    if obj.mode != "OBJECT" or mesh.is_editmode:
+        return "not_in_object_mode"
+    if mesh.shape_keys or obj.vertex_groups or obj.modifiers or mesh.animation_data:
+        return "deformation_or_modifiers"
+    if mesh.has_custom_normals:
+        return "custom_normals"
+    return None
+
+
+def clean_mesh(mesh, flags, apply):
+    import bmesh
+
+    bm = bmesh.new(use_operators=False)
+    try:
+        bm.from_mesh(mesh)
+        before = (len(bm.verts), len(bm.edges), len(bm.faces))
+        if "--remove-zero-area" in flags:
+            flat = [face for face in bm.faces if face.calc_area() == 0]
+            if len(flat) == len(bm.faces):
+                return {"skipped": "would_remove_all_faces"}
+            for face in flat:
+                bm.faces.remove(face)
+        if "--remove-wires" in flags:
+            for edge in [e for e in bm.edges if e.is_wire]:
+                bm.edges.remove(edge)
+        for vertex in [v for v in bm.verts if not v.link_edges]:
+            bm.verts.remove(vertex)
+        after = (len(bm.verts), len(bm.edges), len(bm.faces))
+        if before == after:
+            return {"skipped": "no_selected_issues"}
+        if apply:
+            bm.to_mesh(mesh)
+            mesh.update()
+            if (len(mesh.vertices), len(mesh.edges), len(mesh.polygons)) != after:
+                raise RuntimeError("Mesh cleanup verification failed.")
+        return {"removed": dict(zip(("vertices", "edges", "faces"),
+                                    (a - b for a, b in zip(before, after))))}
+    finally:
+        bm.free()
+
+
+def repair_scene(bpy, flags):
+    save = "--save-copy" in flags
+    if save and bpy.data.version[:2] > bpy.app.version[:2]:
+        raise RuntimeError("Use a Blender version at least as recent as the project.")
+    results = []
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH":
+            continue
+        reason = skip_reason(obj)
+        result = {"skipped": reason} if reason else clean_mesh(obj.data, flags, save)
+        results.append({"name": obj.name, **result})
+    candidates = sum("removed" in row for row in results)
+    if save and candidates:
+        destination = flags[flags.index("--save-copy") + 1]
+        if Path(destination).exists():
+            raise FileExistsError("The staging file already exists.")
+        status = bpy.ops.wm.save_as_mainfile(filepath=destination, copy=True,
+                                            relative_remap=False, check_existing=False)
+        if "FINISHED" not in status:
+            raise RuntimeError("Blender cancelled the copy.")
+    return {"preview": not save, "candidates": candidates,
+            "changed": candidates if save else 0, "objects": results}
+
+
 if __name__ == "__main__":
     import bpy
 
     # Refuse to report the startup scene if loading the given project failed.
     args = sys.argv[sys.argv.index("--") + 1:]
     requested, output = Path(args[0]), Path(args[-1])
+    flags = args[1:-1]
     if not bpy.data.filepath or not requested.samefile(bpy.data.filepath):
         raise RuntimeError("Blender did not open the requested project.")
-    report = scene_report(bpy.context.scene, audit="--audit" in args[1:-1])
+    try:
+        if "--repair" in flags:
+            report = repair_scene(bpy, flags)
+        else:
+            report = scene_report(bpy.context.scene, audit="--audit" in flags)
+    except (RuntimeError, OSError) as exc:
+        report = {"error": str(exc)}
     report["blender_version"] = bpy.app.version_string
     output.write_text(json.dumps(report), encoding="utf-8")
