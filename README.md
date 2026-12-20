@@ -1,7 +1,7 @@
 # RED AI
 
-RED AI is a Blender assistant in development. The first local tool checks for Blender
-and can inventory add-ons. Asset generation, editing and the browser preview are planned.
+RED AI is a Blender assistant in development. Its local tools inspect saved scenes,
+check for Blender and inventory add-ons. Asset generation, editing and a preview are planned.
 
 ## Check your setup
 
@@ -29,6 +29,35 @@ The probe reports Blender's version, discovered add-ons, enabled states and regi
 operators under `hops`, `boxcutter` and `bc`. It does not enable add-ons, invoke their
 operators, load a project or render. A listed operator may still need a specific UI context.
 
+## Inspect a saved scene
+
+```powershell
+python -m redai scene "D:\Assets\Chair.blend"
+```
+
+Use a trusted project and replace the example path with your own. The same
+`--blender` override works here. Blender runs in the background with factory
+preferences and automatic script execution disabled. The command prints JSON
+without saving the project or rendering. Unsaved changes in an open editor are excluded.
+
+The report covers the active scene, its camera, counts by object type, and each
+object's scale and modifiers. Meshes include base geometry counts, UV layer names,
+material slots and the number of faces without assigned materials. Totals count
+shared meshes once per object and exclude modifier results and generated instances.
+
+Use `scene.issue_counts` to see how many objects need review. Check each object's
+`mesh.issues` for details.
+
+| Flag | What to check |
+| --- | --- |
+| `no_faces` | Confirm the mesh is meant to contain only points or edges. |
+| `missing_uv` | Unwrap the surface before sending it to Quixel Mixer. |
+| `unassigned_material` | Check the material slots used by the affected faces. |
+| `non_unit_scale` | Review scale before baking or export, especially for mirrored objects. |
+
+These checks test UV layer presence and material assignment. They do not evaluate
+UV overlap, texture quality or shader correctness.
+
 ## Development
 
 ```powershell
@@ -41,6 +70,5 @@ python -m unittest discover -s tests -v
   `datasets/` and `outputs/` directories. Keep credentials out of Git.
 - Work on feature branches and review changes before merging into `main`.
 
-The next milestone is a read-only scene report for meshes, UVs and material slots.
 The planned workflow uses Blender for UV preparation, Quixel Mixer for texturing
 and Blender for export to Unreal Engine. A future preview will use the same engine.

@@ -27,13 +27,20 @@ def find_blender(explicit=None):
     return None
 
 
-def inspect_blender(executable):
-    script = Path(__file__).with_name("blender_probe.py").resolve()
+def inspect_blender(executable, scene=None):
+    script = Path(__file__).with_name("scene_probe.py" if scene else "blender_probe.py")
+    command = [str(executable), "--background"]
+    if scene:
+        command.append("--factory-startup")
+    command.append("--disable-autoexec")
+    if scene:
+        command.append(str(scene))
+    probe_args = [str(scene)] if scene else []
     with TemporaryDirectory() as directory:
         destination = Path(directory) / "report.json"
         result = subprocess.run(
-            [str(executable), "--background", "--disable-autoexec",
-             "--python-exit-code", "1", "--python", str(script), "--", str(destination)],
+            [*command, "--python-exit-code", "1", "--python", str(script.resolve()),
+             "--", *probe_args, str(destination)],
             capture_output=True, timeout=90,
         )
         if result.returncode or not destination.is_file():
@@ -42,19 +49,29 @@ def inspect_blender(executable):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check the local RED AI environment.")
-    parser.add_argument("command", choices=["doctor"])
-    parser.add_argument("--blender", help="Path to the Blender executable")
-    parser.add_argument("--inspect", action="store_true", help="Start Blender in background mode")
+    parser = argparse.ArgumentParser(prog="python -m redai", description="Inspect Blender and saved scenes.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    doctor = commands.add_parser("doctor", help="Check Blender availability and add-ons")
+    doctor.add_argument("--inspect", action="store_true", help="Start Blender in background mode")
+    scene = commands.add_parser("scene", help="Read a saved Blender scene and print JSON")
+    scene.add_argument("file", type=Path, help="Path to a trusted .blend file")
+    for command in (doctor, scene):
+        command.add_argument("--blender", help="Path to the Blender executable")
     args = parser.parse_args(argv)
+    source = args.file.expanduser().resolve() if args.command == "scene" else None
     blender = find_blender(args.blender)
     report = {"python": platform.python_version(), "system": platform.system(),
               "blender": str(blender) if blender else None}
-    if not blender:
+    if source and (source.suffix.lower() != ".blend" or not source.is_file()):
+        report["error"] = "Provide an existing .blend file."
+    elif not blender:
         report["error"] = "Blender not found. Use --blender with the full executable path."
-    elif args.inspect:
+    elif source is not None or args.inspect:
         try:
-            report["inspection"] = inspect_blender(blender)
+            if source:
+                report["scene"] = inspect_blender(blender, source)
+            else:
+                report["inspection"] = inspect_blender(blender)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             report["error"] = str(exc)
     print(json.dumps(report, indent=2))
