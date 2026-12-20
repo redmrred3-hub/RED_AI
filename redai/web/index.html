@@ -43,6 +43,11 @@
 <div class="liveActions"><button type="button" id="liveLaunch">Launch Blender 5.1</button><button type="button" id="liveRefresh">Sync 3D</button><button type="button" id="liveRender">Render PNG</button><button type="button" id="liveUndo">Undo</button></div>
 <label><span>Reference image (optional · colors, proportions &amp; viewport plane)</span><input id="liveRefImage" type="file" accept=".png,.jpg,.jpeg"></label>
 <label class="check"><input type="checkbox" id="liveRefPlane" checked> Show reference in Blender Front view</label>
+<div class="subDetails">
+<label style="margin-top:0"><span>Import Kaggle .glb / 3D model into Live Blender</span><input id="liveImportFile" type="file" accept=".glb,.gltf,.obj,.fbx"></label>
+<div class="liveActions"><button type="button" id="liveImportBtn">Import File to Blender</button><button type="button" id="liveSendCurrent" disabled>Send Current Preview</button></div>
+<label class="check"><input type="checkbox" id="liveClearFirst"> Clear Blender scene before importing</label>
+</div>
 <details class="subDetails"><summary>External AI / Vision LLM (Optional)</summary>
 <label><span>Endpoint URL</span><input id="llmUrl" type="text" placeholder="http://127.0.0.1:11434 (Ollama) or https://.../v1"></label>
 <label><span>Model tag</span><input id="ollamaModel" type="text" placeholder="Leave blank for instant built-in AI"></label>

@@ -16,7 +16,7 @@ from .blender_live import LiveBlenderClient, execute_headless_batch, launch_live
 from .blender_planner import PlannerContext, plan_instructions
 from .engine import build, new_folder, PRODUCTS
 from .resources import maps_in
-from .shape import availability
+from .shape import availability, check_glb
 
 WEB = Path(__file__).with_name("web")
 THREE = WEB.parent.parent / "node_modules" / "three"
@@ -160,6 +160,47 @@ class Studio:
         }])
         return {"url": "/live-render.png?t=" + str(int(os.stat(render_path).st_mtime_ns)), "render": res["result"]}
 
+    def live_import_asset(self, data):
+        if not self.live_client.is_connected():
+            raise RuntimeError("Launch Live Blender 5.1 first, wait for it to open, then click Import.")
+        job_id = str(data.get("job_id") or "").strip()
+        if job_id:
+            asset_path = (self.job(job_id) / "asset.glb").resolve()
+            if not asset_path.is_file():
+                raise ValueError("Selected Studio job has no asset.glb to import.")
+        else:
+            item = data.get("file")
+            if not item or not isinstance(item, dict):
+                raise ValueError("Choose a .glb, .obj, or .fbx file first.")
+            raw_name = Path(str(item.get("name", ""))).name
+            if not re.fullmatch(r"[\w .()-]{1,140}\.(glb|gltf|obj|fbx)", raw_name, re.I) or raw_name.startswith("."):
+                raise ValueError("Use a simple .glb, .gltf, .obj, or .fbx filename")
+            imports_dir = (self.root / "_live_imports").resolve()
+            imports_dir.mkdir(exist_ok=True)
+            asset_path = (imports_dir / f"{int(time.time()*1000)}_{raw_name}").resolve()
+            if asset_path.parent != imports_dir:
+                raise ValueError("Invalid import filename")
+            payload = base64.b64decode(item["data"], validate=True)
+            if not payload:
+                raise ValueError("Uploaded file is empty")
+            with asset_path.open("xb") as stream:
+                stream.write(payload)
+            if asset_path.suffix.lower() == ".glb":
+                try:
+                    check_glb(asset_path)
+                except Exception:
+                    asset_path.unlink(missing_ok=True)
+                    raise
+
+        clear_first = bool(data.get("clear_first", False))
+        confirm = bool(data.get("confirm_destructive", False))
+        ops = []
+        if clear_first:
+            ops.append({"action": "clear_scene", "params": {}})
+        ops.append({"action": "import_asset", "params": {"filepath": str(asset_path)}})
+        res = self.live_client.send(ops, confirm_destructive=confirm)
+        return {"mode": "live", "import": res["result"], "live": self.live_status()}
+
     def job(self, key):
         if not re.fullmatch("[a-f0-9]{16}",key):
             raise ValueError("Invalid job")
@@ -244,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlsplit(self.path).path
-        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview", "/api/live/render"}
+        allowed_posts = {"/api/jobs", "/api/live/launch", "/api/live/plan", "/api/live/execute", "/api/live/preview", "/api/live/render", "/api/live/import"}
         if not self.trusted() or not self.headers.get("Origin") or route not in allowed_posts or self.headers.get("Content-Type")!="application/json":
             return self.send_error(403)
         try:
@@ -264,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(self.studio.live_preview_glb(), 200)
             if route == "/api/live/render":
                 return self.respond(self.studio.live_render_png(data), 200)
+            if route == "/api/live/import":
+                return self.respond(self.studio.live_import_asset(data), 200)
         except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError) as exc:
             self.respond({"error":str(exc)},400)
 

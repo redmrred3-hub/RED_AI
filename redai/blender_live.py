@@ -892,6 +892,7 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
         fp = p["filepath"]
         ext = Path(fp).suffix.lower()
         _ensure_object_mode(bpy)
+        before_names = {o.name for o in bpy.data.objects}
         with _view3d_override(bpy):
             if ext in {".glb", ".gltf"}:
                 bpy.ops.import_scene.gltf(filepath=fp)
@@ -901,7 +902,17 @@ def _exec_operation_in_blender(bpy, op: Dict[str, Any]) -> Dict[str, Any]:
                 bpy.ops.import_scene.fbx(filepath=fp)
             elif ext == ".blend":
                 bpy.ops.wm.open_mainfile(filepath=fp)
-        return {"action": action, "filepath": fp}
+        imported = [o for o in bpy.data.objects if o.name not in before_names] or list(bpy.context.selected_objects)
+        meshes = [o for o in imported if getattr(o, "type", None) == "MESH"]
+        primary = max(meshes, key=lambda o: len(getattr(getattr(o, "data", None), "polygons", []))) if meshes else (imported[0] if imported else None)
+        if imported:
+            _select_only(bpy, imported, active=primary)
+        return {
+            "action": action,
+            "filepath": fp,
+            "imported_objects": [o.name for o in imported],
+            "active_object": primary.name if primary else None,
+        }
 
     if action == "export_asset":
         fp = Path(p["filepath"])

@@ -70,6 +70,7 @@ async function refreshLive(){
     const hops=s.ping?.hops_available?'HOps✓':'HOps—', bc=s.ping?.boxcutter_available?'BC✓':'BC—';
     $('liveAddons').textContent=`${hops} · ${bc}`;
     $('liveAddons').classList.toggle('ok',!!(s.ping?.hops_available||s.ping?.boxcutter_available));
+    $('liveSendCurrent').disabled=!current?.id;
     return s;
   }catch{return null}
 }
@@ -116,6 +117,30 @@ $('liveRefresh').onclick=async()=>{
 $('liveRender').onclick=async()=>{
   try{message('Rendering preview in Blender…',true);const r=await api('live/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({engine:'AUTO',resolution:768,samples:16})});$('fallback').src=r.url;$('fallback').hidden=false;message(`Rendered via ${r.render.engine}.`);}
   catch(e){message(e.message)}
+};
+async function sendModelToLiveBlender(payload){
+  message('Importing 3D model into Live Blender…',true);
+  const r=await api('live/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  $('livePlanOut').hidden=false;$('livePlanOut').textContent=JSON.stringify(r.import,null,2);
+  try{await syncLiveViewport()}catch{}
+  message(`Imported into Blender (active: ${r.import.active_object||'mesh'}).`);
+  await refreshLive();
+}
+$('liveImportBtn').onclick=async()=>{
+  try{
+    const file=$('liveImportFile').files[0];
+    if(!file)throw Error('Choose a .glb, .gltf, .obj, or .fbx file first.');
+    if(file.size>52*1024**2)throw Error('File exceeds 52 MB Studio limit.');
+    const clearFirst=$('liveClearFirst').checked;
+    await sendModelToLiveBlender({file:await read(file),clear_first:clearFirst,confirm_destructive:clearFirst});
+  }catch(e){message(e.message)}
+};
+$('liveSendCurrent').onclick=async()=>{
+  try{
+    if(!current?.id)throw Error('Generate or open a Studio asset first.');
+    const clearFirst=$('liveClearFirst').checked;
+    await sendModelToLiveBlender({job_id:current.id,clear_first:clearFirst,confirm_destructive:clearFirst});
+  }catch(e){message(e.message)}
 };
 $('route').onchange=$('reuse').onchange=route;
 function link(name,id,label){

@@ -428,6 +428,49 @@ class LiveBridgeAndStudioTests(unittest.TestCase):
                     self.assertEqual(geom["axis"], "Y")
                     self.assertEqual(geom["center"], [0.0, -1.0, 1.0])
 
+                    # Test POST /api/live/import validates GLB and sends import_asset to Live Bridge
+                    import struct as _st
+                    glb_doc = json.dumps({"asset": {"version": "2.0"}, "meshes": [{"primitives": []}]}).encode("utf-8")
+                    glb_doc += b" " * ((4 - len(glb_doc) % 4) % 4)
+                    valid_glb = b"glTF" + _st.pack("<III", 2, 20 + len(glb_doc), len(glb_doc)) + b"JSON" + glb_doc
+
+                    fake_client = Obj(
+                        is_connected=lambda: True,
+                        ping=lambda: {"blender_version": "5.1.1", "hops_available": True, "boxcutter_available": True},
+                        inspect_scene=lambda audit=False: {"objects": [{"name": "KaggleMesh"}]},
+                        send=lambda ops, confirm_destructive=False: {
+                            "ok": True,
+                            "result": {"action": ops[-1]["action"], "active_object": "KaggleMesh", "ops_count": len(ops)},
+                        },
+                    )
+                    app.live_client = fake_client
+                    imp_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/live/import",
+                        data=json.dumps({
+                            "file": {"name": "kaggle_hero.glb", "data": base64.b64encode(valid_glb).decode("ascii")},
+                            "clear_first": True,
+                            "confirm_destructive": True,
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(imp_req) as r:
+                        imp_res = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(imp_res["mode"], "live")
+                    self.assertEqual(imp_res["import"]["active_object"], "KaggleMesh")
+                    self.assertEqual(imp_res["import"]["ops_count"], 2)
+
+                    # Reject corrupted GLB payload before sending to Blender
+                    bad_glb_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/live/import",
+                        data=json.dumps({"file": {"name": "bad.glb", "data": base64.b64encode(b"not-a-glb").decode("ascii")}}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as imp_err:
+                        urllib.request.urlopen(bad_glb_req)
+                    self.assertEqual(imp_err.exception.code, 400)
+
                     # Cross-origin POST without Origin header must stay forbidden (403)
                     bad_req = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/live/plan",
