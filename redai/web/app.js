@@ -1,0 +1,148 @@
+import {makeViewer} from './viewer.js';
+import './backdrop.js';
+const $=id=>document.getElementById(id);
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const names={'asset.glb':'GLB','asset.blend':'Blender','Mixer.obj':'Mixer OBJ','Unreal.fbx':'FBX',
+  'render.png':'PNG','AmbientOcclusion.png':'AO','shape.reference.png':'Reference','report.json':'JSON'};
+let mode='text', current, viewer, info, busy=false;
+try {viewer=makeViewer($('viewport'))}
+catch {document.querySelector('.toolbar').hidden=true;$('guide').textContent='WebGL unavailable · Render view'}
+async function api(url,options){
+  const res=await fetch('/api/'+url,options), data=await res.json();
+  if(!res.ok)throw Error(data.error||'Request failed');
+  return data;
+}
+function message(text='',loading=false){
+  $('message').hidden=!text;$('message').textContent=text;$('message').classList.toggle('busy',loading);
+}
+function route(){
+  const edit=mode==='edit',image=mode==='image';
+  $('reuseRow').hidden=!edit;
+  $('fileRow').hidden=mode==='text'||(edit&&$('reuse').checked);
+  $('input').accept=edit?'.glb':'.png,.jpg,.jpeg';
+  $('examples').hidden=mode!=='text';
+  $('route').options[0].textContent=edit?'Blender · GLB edit':image?'Blender · Image relief':'Blender · Procedural';
+  const ai=info?.ai&&!edit&&(image||info.text_model);
+  $('route').options[1].disabled=!ai;
+  $('route').options[1].textContent='Hunyuan3D 2.1'+(ai?'': ' · Unavailable');
+  if(!ai)$('route').value='cpu';
+  const shape=$('route').value==='ai';
+  $('stepsRow').hidden=!shape;
+  $('hint').textContent=shape?(image?'Image controls shape. The prompt edits the result, e.g. “blue smooth rotate 20”.':'Text → reference image → Hunyuan shape.'):
+    edit?'Try “smooth bevel 0.01” or “blue rotate 45”. A color replaces the existing finish.':
+    image?'Image brightness becomes relief depth. Use the prompt for a color.':
+    'Choose a preset or type desk, sphere or cube. Add a color and “wave” for robots.';
+}
+$('tabs').onclick=e=>{
+  if(!e.target.dataset.mode)return;
+  const previous=mode;
+  mode=e.target.dataset.mode;
+  if(mode==='edit'&&previous!=='edit')$('prompt').value='';
+  if(mode==='text'&&!$('prompt').value)$('prompt').value='A red robot waving';
+  for(const b of $('tabs').children)b.classList.toggle('on',b===e.target);
+  $('input').value='';$('reuse').checked=mode==='edit'&&!!current;route();
+};
+$('examples').onclick=e=>{if(e.target.tagName==='BUTTON')$('prompt').value='A red '+e.target.textContent.toLowerCase()};
+$('route').onchange=$('reuse').onchange=route;
+function link(name,id,label){
+  const a=document.createElement('a');a.href='/files/'+id+'/'+name;a.download=name;a.textContent=label;
+  return a;
+}
+async function show(job){
+  const report=job.report;
+  if(!report)throw Error(job.error||'Asset unavailable');
+  current=job;
+  $('title').textContent=({robot:'Orbit • Robot',glb:'Imported asset',blend:'Blender project'})[report.kind]||
+    report.kind[0].toUpperCase()+report.kind.slice(1);
+  $('stats').textContent=report.mesh_totals.triangles.toLocaleString()+' tris · '+report.object_counts.MESH+' meshes';
+  $('inspect').disabled=false;
+  $('exports').replaceChildren(...job.files.filter(n=>names[n]&&n!=='report.json').map(n=>link(n,job.id,names[n])));
+  const url='/files/'+job.id+'/';
+  $('bundle').href=url+'bundle.zip';$('bundle').hidden=false;$('play').hidden=true;
+  $('fallback').hidden=true;
+  if(viewer){
+    try {
+      $('play').hidden=!await viewer.load(url+'asset.glb');$('play').textContent='Play';
+      message();return;
+    }catch{message('Preview unavailable. Download the GLB to inspect it.')}
+  }
+  if(job.files.includes('render.png')){
+    $('fallback').src=url+'render.png';$('fallback').hidden=false;message();
+  }else message('Enable PNG rendering to preview without WebGL.');
+}
+for(const id of ['wire','spin','reset'])$(id).onclick=()=>$(id).classList.toggle('on',!!viewer[id]());
+$('play').onclick=()=>$('play').textContent=viewer.play()?'Pause':'Play';
+function line(text){
+  const p=document.createElement('p');p.textContent=text;$('content').append(p);
+}
+function panel(title){$('content').replaceChildren();$('panelTitle').textContent=title;$('panel').showModal()}
+$('close').onclick=$('workspace').onclick=()=>$('panel').close();
+$('inspect').onclick=()=>{
+  panel('Scene inspection');
+  const r=current.report,a=r.animation;
+  line('Blender '+r.blender_version+' · '+r.mesh_totals.vertices.toLocaleString()+' vertices');
+  line(a.bones+' bones · '+a.actions+' actions · '+a.unweighted_vertices+' unweighted vertices');
+  if(!Object.keys(r.issue_counts).length)line('No issues flagged by the mesh audit.');
+  for(const [issue,n] of Object.entries(r.issue_counts))line(n+' × '+issue.replaceAll('_',' ')+' — '+r.recommendations[issue]);
+  line('Mixer maps · '+(r.maps.join(', ')||'None'));
+  for(const warning of r.texture_warnings||[])line(warning);
+  $('content').append(link('report.json',current.id,'Download full scene report'));
+};
+$('history').onclick=async()=>{
+  panel('Local library');
+  const list=(await api('status')).history;
+  if(!list.length)line('Your finished assets will appear here.');
+  for(const id of list){
+    const row=document.createElement('button');row.textContent=id;
+    row.onclick=async()=>{$('panel').close();try{await show(await api('job/'+id))}catch(e){message(e.message)}};
+    $('content').append(row);
+    api('job/'+id).then(j=>{row.textContent=j.report.kind+' · '+j.report.mesh_totals.triangles.toLocaleString()+' tris · '+id.slice(0,6)});
+  }
+};
+function read(file){
+  return new Promise((resolve,reject)=>{
+    const r=new FileReader();r.onerror=()=>reject(Error('Could not read file'));
+    r.onload=()=>resolve({name:file.name,data:r.result.split(',')[1]});r.readAsDataURL(file);
+  });
+}
+async function generate(data){
+  busy=true;$('generate').disabled=true;$('history').disabled=true;
+  message('Starting Blender…',true);
+  try{
+    const {id}=await api('jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    for(;;){
+      await sleep(700);
+      const job=await api('job/'+id);
+      if(job.state==='Failed')throw Error(job.error);
+      if(job.state==='Ready'){await show(job);break}
+      message(job.state+'…',true);
+    }
+  }catch(e){message(e.message)}
+  finally{busy=false;$('generate').disabled=false;$('history').disabled=false}
+}
+$('controls').onsubmit=async e=>{
+  e.preventDefault();if(busy)return;
+  try{
+    const reuse=mode==='edit'&&$('reuse').checked&&current?.id;
+    const file=mode!=='text'&&!reuse?$('input').files[0]:null;
+    if(mode!=='text'&&!reuse&&!file)throw Error('Choose an input file first.');
+    const maps=[...$('maps').files];
+    if(maps.reduce((a,f)=>a+f.size,file?.size||0)>52*1024**2)throw Error('Use the CLI for uploads above 52 MB.');
+    const data={prompt:$('prompt').value,
+      ai:$('route').value==='ai',file:file?await read(file):null,reuse,pack:$('pack').value,maps:await Promise.all(maps.map(read))};
+    for(const k of ['scale','turn','steps'])data[k]=Number($(k).value);
+    for(const k of ['unwrap','bake','render','animate'])data[k]=$(k).checked;
+    await generate(data);
+  }catch(err){message(err.message)}
+};
+try{
+  info=await api('status');
+  $('engine').textContent=info.blender?'Blender ready':'Blender offline';
+  $('engine').classList.toggle('online',info.blender);
+  $('gpu').textContent=info.gpu.gpu?info.gpu.gpu+' · '+info.gpu.free_gib+' GiB free':'CPU mode · CUDA offline';
+  for(const name of info.packs)$('pack').add(new Option(name,name));
+  route();
+  if(info.history.length)await show(await api('job/'+info.history[0]));
+  else message('Generate an asset to start the preview.');
+  if(!info.blender)$('generate').disabled=true;
+}catch(e){message(e.message)}

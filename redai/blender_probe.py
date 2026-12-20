@@ -15,6 +15,9 @@ def inventory(bpy, modules):
             "name": info.get("name", module.__name__),
             "version": info.get("version"),
             "enabled": module.__name__ in enabled,
+            "minimum_blender": info.get("blender"),
+            "meets_minimum": (tuple(bpy.app.version) >= tuple(info["blender"])
+                              if info.get("blender") else None),
         })
     operators = {}
     for namespace in ("hops", "boxcutter", "bc"):
@@ -22,7 +25,19 @@ def inventory(bpy, modules):
             operators[namespace] = sorted(
                 name for name in dir(getattr(bpy.ops, namespace)) if not name.startswith("_")
             )
-    return {"version": bpy.app.version_string, "addons": addons, "operators": operators}
+    api = {}
+    for namespace, names in operators.items():
+        for name in names:
+            try:
+                op = getattr(getattr(bpy.ops, namespace), name)
+                rna = op.get_rna_type()
+                api[f"{namespace}.{name}"] = {
+                    "description": rna.description,
+                    "parameters": [prop.identifier for prop in rna.properties if prop.identifier != "rna_type"],
+                }
+            except (AttributeError, RuntimeError):
+                continue
+    return {"version": bpy.app.version_string, "addons": addons, "operators": operators, "api": api}
 
 
 if __name__ == "__main__":

@@ -19,6 +19,11 @@ def find_blender(explicit=None):
     executable = shutil.which("blender")
     if executable:
         return Path(executable)
+    settings = Path(__file__).resolve().parent.parent / ".redai-local.json"
+    if settings.is_file():
+        local = Path(json.loads(settings.read_text(encoding="utf8")).get("blender", ""))
+        if local.is_absolute() and local.is_file():
+            return local
     for root in (os.environ.get("ProgramFiles"), r"D:\Program Files"):
         if root:
             path = Path(root) / "Blender Foundation" / "Blender 5.1" / "blender.exe"
@@ -87,6 +92,8 @@ def repair_copy(blender, source, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m redai", description="Inspect and repair Blender scenes.")
     commands = parser.add_subparsers(dest="command", required=True)
+    from .engine import add_commands, execute
+    add_commands(commands)
     doctor = commands.add_parser("doctor", help="Check Blender availability and add-ons")
     doctor.add_argument("--inspect", action="store_true", help="Start Blender in background mode")
     scene = commands.add_parser("scene", help="Read a saved Blender scene and print JSON")
@@ -100,6 +107,12 @@ def main(argv=None):
     for command in (doctor, scene, repair):
         command.add_argument("--blender", help="Path to the Blender executable")
     args = parser.parse_args(argv)
+    if args.command in {"create", "inputs", "studio"}:
+        try:
+            return execute(args, find_blender(getattr(args, "blender", None)))
+        except (OSError, ValueError, RuntimeError, ImportError, subprocess.TimeoutExpired) as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 1
     source = args.file.expanduser().resolve() if args.command != "doctor" else None
     blender = find_blender(args.blender)
     report = {"python": platform.python_version(), "system": platform.system(),

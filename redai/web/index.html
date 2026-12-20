@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RED AI · Asset studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+</head>
+<body>
+<svg aria-hidden="true" id="backdrop" viewBox="0 0 1440 900" preserveAspectRatio="none"></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zm-9 5 9 5 9-5m-9 5v10"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="m10 4 2.5 7L19 13l-6.5 2.5L10 22l-2.5-6.5L1 13l6.5-2zM19 1v6m-3-3h6"/></symbol>
+<symbol id="frame" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="rotate" viewBox="0 0 24 24"><path d="M5 9a8 8 0 1 1-1 6M4 3v7h7"/></symbol>
+<symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
+</defs></svg>
+<header>
+<div class="brand"><svg viewBox="0 0 40 34" aria-hidden="true"><path fill="#ff3949" d="M9 2h20q12 0 8 11-2 6-10 7l9 12H24L13 16h11q4 0 4-5H5zM4 18h9L7 32H0z"/></svg>RED<span>AI</span></div>
+<nav><button id="workspace" class="active">Studio</button><button id="history">Library</button></nav>
+<div class="system"><span id="engine">Checking engine</span><span id="gpu">GPU</span></div>
+</header>
+<main>
+<form id="controls">
+<section class="primary">
+<h1>New asset</h1>
+<div class="tabs" id="tabs"><button type="button" data-mode="text" class="on">Text</button><button type="button" data-mode="image">Image</button><button type="button" data-mode="edit">Edit 3D</button></div>
+<label id="fileRow" hidden><span>Source</span><input id="input" type="file" accept=".png,.jpg,.jpeg"></label>
+<label id="reuseRow" hidden class="check"><input type="checkbox" id="reuse"> Use current preview</label>
+<label><span>Prompt</span><textarea id="prompt" maxlength="500" rows="3" placeholder="Describe an asset…">A red robot waving</textarea></label>
+<div id="examples"><button type="button">Robot</button><button type="button">Drone</button><button type="button">Chair</button><button type="button">Crate</button></div>
+<label><span>Engine</span><select id="route"><option value="cpu">Blender · Procedural</option><option value="ai" disabled>Hunyuan3D 2.1 · Offline</option></select></label>
+<p id="hint"></p>
+<div class="pair"><label><span>Scale</span><input id="scale" type="number" min=".05" max="10" step=".05" value="1"></label><label><span>Turn (°)</span><input id="turn" type="number" min="-360" max="360" value="0"></label></div>
+<label hidden id="stepsRow"><span>Inference steps</span><input type="number" min="1" max="50" value="20" id="steps"></label>
+</section>
+<details><summary>Quixel Mixer</summary>
+<label><span>Material library</span><select id="pack"><option value="">Keep asset materials</option></select></label>
+<label><span>Apply exported PBR maps</span><input type="file" id="maps" accept=".png,.jpg,.jpeg" multiple></label>
+<p>Use Color, NormalGL or NormalDX, Roughness, AO, Metallic and Displacement maps. This replaces all surface materials.</p></details>
+<details><summary>Build options</summary>
+<label class="check"><input type="checkbox" id="unwrap"> Repack UVs</label>
+<label class="check"><input type="checkbox" id="bake"> Bake AO and repack UVs</label>
+<label class="check"><input type="checkbox" id="render" checked> Render PNG on CPU</label>
+<label class="check"><input type="checkbox" id="animate"> Animate robot wave</label>
+</details>
+<div class="action"><button id="generate" type="submit"><svg><use href="#spark"/></svg><span>Generate asset</span></button></div>
+</form>
+<section class="stage">
+<div id="viewport" aria-label="Interactive 3D model"><img hidden id="fallback" alt="Blender render"></div>
+<div class="caption"><div class="eyebrow"><i></i> 3D VIEWPORT</div><h2 id="title">Asset preview</h2><div id="stats"></div></div>
+<div class="toolbar">
+<button id="wire" title="Wireframe" aria-label="Wireframe"><svg><use href="#cube"/></svg></button>
+<button id="spin" title="Auto rotate" aria-label="Auto rotate"><svg><use href="#rotate"/></svg></button>
+<button id="reset" title="Frame model" aria-label="Frame model"><svg><use href="#frame"/></svg></button>
+<button id="play" hidden>Play</button></div>
+<div id="message" role="status" aria-live="polite" hidden></div>
+<div class="lower"><span id="guide">Drag to orbit &nbsp; · &nbsp; Scroll to zoom</span>
+<button id="inspect" disabled><svg><use href="#layers"/></svg> Inspect scene</button></div>
+<footer><div class="formats" id="exports"></div><a id="bundle" hidden download><svg><use href="#down"/></svg> Download ZIP</a></footer>
+</section>
+</main>
+<dialog id="panel"><div class="heading"><h2 id="panelTitle"></h2><button id="close" aria-label="Close">×</button></div><div id="content"></div></dialog>
+<script type="module" src="/app.js"></script>
+</body></html>
